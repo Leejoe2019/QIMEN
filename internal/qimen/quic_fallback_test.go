@@ -61,7 +61,7 @@ func TestQUICFallbackSecurityAndNoReplay(t *testing.T){
  c:=&Client{Servers:[]string{addr},Token:"wrong-token",TLSConfig:&tls.Config{RootCAs:roots,MinVersion:tls.VersionTLS13},TransportMode:"quic-fallback",QUICFallback:true,DialTimeout:800*time.Millisecond,HelloSplit:"off"}
  // Wait for listener readiness without sending business data to the destination.
  for i:=0;i<40;i++{
-  test:=*c;test.Token="accepted-token";test.QUICFallback=false
+  test:=&Client{Token:"accepted-token",TLSConfig:c.TLSConfig,DialTimeout:c.DialTimeout}
   probe,err:=test.dialQUICOnly(ctx,addr,target.Addr().String())
   if err==nil{_ = probe.Close();break}
   time.Sleep(20*time.Millisecond)
