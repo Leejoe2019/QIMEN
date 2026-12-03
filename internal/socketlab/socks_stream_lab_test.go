@@ -4,6 +4,7 @@ import (
  "bytes"
  "context"
  "crypto/sha256"
+ "crypto/rand"
  "crypto/tls"
  "crypto/x509"
  "encoding/binary"
@@ -141,4 +142,72 @@ func TestLoopbackSOCKS5IsolationNoRemoteTarget(t *testing.T){
  if _,e=l.session(newSession(19),"example.com:443",p,"quic");e==nil{t.Fatal("nonloopback target admitted")}
  if _,e=l.session(newSession(19),"127.0.0.1:443",p,"tcp");e==nil{t.Fatal("orphan TCP session permitted")}
  if l.Snapshot().TargetDials!=0{t.Fatal("attempted forbidden dial")}
+}
+
+func TestLoopbackSOCKS5ResumeStateIdentityAndExpiry(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+ target,e:=net.Listen("tcp","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer target.Close()
+ var accepted atomic.Int64
+ go func(){for{
+  c,e:=target.Accept();if e!=nil{return};accepted.Add(1)
+  go func(){defer c.Close();_,_=io.Copy(io.Discard,c)}()
+ }}()
+ lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(35),110*time.Millisecond)
+ if e!=nil{t.Fatal(e)};defer lab.Close()
+ id:=newSession(70);addr:=target.Addr().String()
+ hop,e:=lab.connectHop(ctx,"quic",id,addr);if e!=nil{t.Fatal(e)}
+ hop.Close()
+ deadline:=time.Now().Add(time.Second)
+ for {
+  lab.mu.Lock();s:=lab.sessions[id];lab.mu.Unlock()
+  if s==nil{t.Fatal("session disappeared before expiry")}
+  s.mu.Lock();active:=s.active;s.mu.Unlock()
+  if !active{break}
+  if time.Now().After(deadline){t.Fatal("closed QUIC stream remains active")}
+  time.Sleep(time.Millisecond)
+ }
+ // A valid token is not sufficient to hijack an existing ID for a new
+ // target address; a TCP resume must be bound to the original destination.
+ _,e=lab.connectHop(ctx,"tcp",id,"127.0.0.1:1")
+ if e==nil{t.Fatal("existing session retargeted")}
+ if accepted.Load()!=1||lab.Snapshot().TargetDials!=1{t.Fatal("second target unexpectedly connected")}
+ // A distinct session ID must never be created by the backup TCP port.
+ _,e=lab.connectHop(ctx,"tcp",newSession(71),addr)
+ if e==nil{t.Fatal("backup transport created an unauthorized new session")}
+ time.Sleep(155*time.Millisecond)
+ if lab.Snapshot().Remaining!=0{t.Fatal("expired retained target was not released")}
+ _,e=lab.connectHop(ctx,"tcp",id,addr)
+ if e==nil{t.Fatal("expired stream successfully resumed")}
+ if accepted.Load()!=1{t.Fatal("new target connection after expiration")}
+ t.Logf("SOCKS_SECURITY_JSON {\"case\":\"session-destination-and-expiry\",\"rejected\":true,\"target_dials\":%d}",accepted.Load())
+}
+func TestLoopbackSOCKS5RelayCertificateFailure(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel()
+ lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(36),time.Second)
+ if e!=nil{t.Fatal(e)};defer lab.Close()
+ lab.tls=lab.tls.Clone();lab.tls.RootCAs=x509.NewCertPool()
+ _,e=lab.connectHop(ctx,"quic",newSession(72),"127.0.0.1:443")
+ if e==nil{t.Fatal("untrusted relay cert accepted")}
+ if snap:=lab.Snapshot();snap.TargetDials!=0{t.Fatalf("untrusted TLS opened target: %+v",snap)}
+ lab.tls.InsecureSkipVerify=true
+ _,e=lab.connectHop(ctx,"quic",newSession(73),"127.0.0.1:443")
+ if e==nil{t.Fatal("disabled certificate verification accepted")}
+ t.Logf("SOCKS_SECURITY_JSON {\"case\":\"relay-cert-fail-closed\",\"rejected\":true}")
+}
+func TestLoopbackSOCKS5BadProofRejectsBeforeTargetDial(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel()
+ lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(37),time.Second)
+ if e!=nil{t.Fatal(e)};defer lab.Close()
+ clientCfg:=lab.tls.Clone();clientCfg.Certificates=nil
+ c,e:=tls.DialWithDialer(&net.Dialer{Timeout:time.Second},"tcp",lab.tcp.Addr().String(),clientCfg)
+ if e!=nil{t.Fatal(e)};defer c.Close();_ =c.SetDeadline(time.Now().Add(500*time.Millisecond))
+ id:=newSession(77);dest:="127.0.0.1:443"
+ hello:=make([]byte,19+len(dest)+32);hello[0]=1
+ copy(hello[1:17],id[:]);binary.BigEndian.PutUint16(hello[17:19],uint16(len(dest)));copy(hello[19:],dest)
+ var badProof [32]byte;_,_=rand.Read(badProof[:]);copy(hello[19+len(dest):],badProof[:])
+ if e=writeFull(c,hello);e!=nil{t.Fatal(e)}
+ var reply [1]byte
+ if _,e=io.ReadFull(c,reply[:]);e==nil{t.Fatal("invalid proof accepted")}
+ if lab.Snapshot().TargetDials!=0{t.Fatal("bad proof reached target")}
+ t.Logf("SOCKS_SECURITY_JSON {\"case\":\"bad-HMAC-proof\",\"rejected\":true}")
 }
