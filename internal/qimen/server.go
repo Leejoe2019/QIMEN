@@ -22,6 +22,10 @@ type Server struct {
  QUICDual bool
  // EntryResume is an isolated loopback-only mode, disabled by default.
  EntryResume bool
+ EntryUDPBlackhole bool
+ EntryFaultDirection string
+ EntryFaultAfter uint64
+ EntryFailBackup bool
 	TLSConfig    *tls.Config
 	Token        string
 	DialTimeout  time.Duration
