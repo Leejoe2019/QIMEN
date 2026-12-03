@@ -60,10 +60,11 @@ func payloadFor(session byte)[]byte{
  return v
 }
 func newSession(id byte)[16]byte{var out [16]byte;out[0]=id;return out}
-func sendChunk(ctx context.Context,path Link,token [16]byte,frames []Frame)(int,error){
+func sendChunk(ctx context.Context,path Link,token [16]byte,frames []Frame,budget *Budget)(int,error){
  c,e:=path.Dial(ctx);if e!=nil{return 0,e};defer c.Close()
  sent:=0
  for _,f:=range frames{
+  if e:=budget.Reserve(f);e!=nil{return sent,e}
   n,e:=SendFrame(c,f);sent+=n
   if e!=nil{return sent,e}
  }
@@ -87,6 +88,7 @@ func TestRealSocketsAB(t *testing.T){
     defer cancel()
     sid:=newSession(71);payload:=payloadFor(71)
     frames,e:=split(sid,payload);if e!=nil{t.Fatal(e)}
+    budget,e:=NewBudget(sid,len(payload));if e!=nil{t.Fatal(e)}
     received:=&Receiver{ID:sid}
     coll:=&collector{receiver:received}
     cfg:=Config{TLS:testSecureConfig(t),Token:newSession(52)}
@@ -96,18 +98,18 @@ func TestRealSocketsAB(t *testing.T){
     degrade:=scenario=="single-path-down"||scenario=="shared-bottleneck"||scenario=="reorder-and-duplicate"
     switch scenario{
     case "healthy":
-     n,e:=sendChunk(ctx,links[0],cfg.Token,frames);sent+=n;if e!=nil{t.Fatal(e)}
+     n,e:=sendChunk(ctx,links[0],cfg.Token,frames,budget);sent+=n;if e!=nil{t.Fatal(e)}
     case "single-path-down":
      // Close a real QUIC stream mid-transfer after half the frames, not the
      // entire connection before any payload is sent.
-     n,e:=sendChunk(ctx,links[0],cfg.Token,frames[:32]);sent+=n;if e!=nil{t.Fatal(e)}
+     n,e:=sendChunk(ctx,links[0],cfg.Token,frames[:32],budget);sent+=n;if e!=nil{t.Fatal(e)}
      if policy=="quic-only"{
       // The path cannot be resumed using the single-path policy.
      }else{
-      n,e=sendChunk(ctx,links[1],cfg.Token,frames[32:]);sent+=n
+      n,e=sendChunk(ctx,links[1],cfg.Token,frames[32:],budget);sent+=n
       if e!=nil{t.Fatal(e)}
       if policy=="degradation-redundancy"{
-       n,e=sendChunk(ctx,links[1],cfg.Token,frames[28:32]);sent+=n;extra+=n
+       n,e=sendChunk(ctx,links[1],cfg.Token,frames[28:32],budget);sent+=n;extra+=n
        if e!=nil{t.Fatal(e)}
       }
      }
@@ -115,17 +117,17 @@ func TestRealSocketsAB(t *testing.T){
      // Shared application bottleneck serializes all deliveries. Sending
      // redundancy adds bytes but cannot increase receiver goodput here.
      for i:=0;i<len(frames);i++{
-      n,e:=sendChunk(ctx,links[0],cfg.Token,frames[i:i+1]);sent+=n;if e!=nil{t.Fatal(e)}
+      n,e:=sendChunk(ctx,links[0],cfg.Token,frames[i:i+1],budget);sent+=n;if e!=nil{t.Fatal(e)}
       if policy=="degradation-redundancy"&&i>=32&&i<40{
-       n,e=sendChunk(ctx,links[1],cfg.Token,frames[i:i+1]);sent+=n;extra+=n;if e!=nil{t.Fatal(e)}
+       n,e=sendChunk(ctx,links[1],cfg.Token,frames[i:i+1],budget);sent+=n;extra+=n;if e!=nil{t.Fatal(e)}
       }
      }
     case "reorder-and-duplicate":
      shuffled:=append([]Frame(nil),frames...)
      for i:=0;i+1<len(shuffled);i+=2{shuffled[i],shuffled[i+1]=shuffled[i+1],shuffled[i]}
-     n,e:=sendChunk(ctx,links[0],cfg.Token,shuffled);sent+=n;if e!=nil{t.Fatal(e)}
+     n,e:=sendChunk(ctx,links[0],cfg.Token,shuffled,budget);sent+=n;if e!=nil{t.Fatal(e)}
      if policy=="degradation-redundancy"{
-      n,e=sendChunk(ctx,links[1],cfg.Token,frames[12:20]);sent+=n;extra+=n;if e!=nil{t.Fatal(e)}
+      n,e=sendChunk(ctx,links[1],cfg.Token,frames[12:20],budget);sent+=n;extra+=n;if e!=nil{t.Fatal(e)}
      }
     }
     expectedComplete:=scenario!="single-path-down"||policy!="quic-only"
@@ -135,6 +137,8 @@ func TestRealSocketsAB(t *testing.T){
     if out.Completed!=expectedComplete{t.Fatalf("completed=%v expected=%v",out.Completed,expectedComplete)}
     if expectedComplete&&!bytes.Equal(got,payload){t.Fatal("reassembled hash mismatch")}
     if sent>2*(len(payload)+len(frames)*28){t.Fatalf("unbounded sending %d",sent)}
+    budgetSent,budgetExtra:=budget.Snapshot()
+    if budgetSent!=sent||budgetExtra!=extra{t.Fatalf("budget mismatch sent=%d/%d extra=%d/%d",budgetSent,sent,budgetExtra,extra)}
     if extra>MaxExtraBytes||out.PeakBuffer>MaxBufferedFrames{t.Fatal("cap exceeded")}
     hash:=sha256.Sum256(got)
     log:=abOutput{Case:scenario,Policy:policy,Success:out.Completed,CompleteBytes:out.Bytes,SentBytes:sent,ExtraBytes:extra,DurationMS:time.Since(started).Milliseconds(),Duplicates:out.DuplicateFrames,OutOfOrder:out.OutOfOrder,PeakBuffered:out.PeakBuffer,SHA256:fmt.Sprintf("%x",hash)}
