@@ -21,7 +21,19 @@ func (c *Client) dialQUICWithFallback(ctx context.Context,server,target string)(
  until:=c.fallbackUntil[server]
  c.fallbackMu.Unlock()
  if !time.Now().Before(until){
-  conn,err:=c.dialQUICOnly(ctx,server,target)
+  // Reserve part of the caller's deadline for a fresh authenticated TCP
+  // connect. Never extend the caller's overall timeout or replay payload.
+  quicBudget:=c.DialTimeout/3
+  if quicBudget<=0{quicBudget=400*time.Millisecond}
+  if quicBudget<100*time.Millisecond{quicBudget=100*time.Millisecond}
+  if deadline,ok:=ctx.Deadline();ok{
+   remaining:=time.Until(deadline)
+   if remaining<=0{return nil,ctx.Err()}
+   if reserve:=remaining/2;quicBudget>reserve{quicBudget=reserve}
+  }
+  quicCtx,quicCancel:=context.WithTimeout(ctx,quicBudget)
+  conn,err:=c.dialQUICOnly(quicCtx,server,target)
+  quicCancel()
   if err==nil{
    c.fallbackMu.Lock();delete(c.fallbackUntil,server);c.fallbackMu.Unlock()
    return conn,nil
