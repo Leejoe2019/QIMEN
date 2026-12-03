@@ -165,9 +165,11 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  }
  if posts.Load()!=1{t.Fatalf("POST target received %d requests, expected exactly one",posts.Load())}
  t.Logf("ENTITY_POST_JSON {\"received\":%d,\"payload_bytes\":%d,\"sha256\":%q,\"response\":%q}",posts.Load(),len(postPayload),hex.EncodeToString(postHash[:]),postResult)
+ recoveryStarted:=time.Now()
  gate.drop.Store(false)
  time.Sleep(160*time.Millisecond) // greater than configured hold-down
  run("udp-restored","quic")
+ t.Logf("ENTITY_RECOVERY_JSON {\"udp_reenabled_to_https_complete_ms\":%d,\"configured_hold_down_ms\":120,\"includes_deliberate_wait_ms\":160}",time.Since(recoveryStarted).Milliseconds())
  if quicSelected!=2||tcpSelected!=1{t.Fatalf("actual SOCKS path counts quic=%d tcp=%d",quicSelected,tcpSelected)}
  if gets.Load()!=3{t.Fatalf("expected 3 HTTPS GET requests, got %d",gets.Load())}
  t.Logf("ENTITY_AB_TOTAL {\"success\":3,\"quic\":%d,\"tcp\":%d,\"https_requests\":%d,\"udp_dropped\":%d,\"udp_forwarded\":%d}",quicSelected,tcpSelected,gets.Load(),gate.dropped.Load(),gate.forwarded.Load())
