@@ -1,10 +1,17 @@
 package socketlab
 
 import (
+ "bytes"
  "context"
+ "crypto/sha256"
  "crypto/tls"
  "crypto/x509"
+ "encoding/binary"
+ "encoding/hex"
+ "encoding/json"
+ "fmt"
  "io"
+ "net"
  "net/http"
  "net/http/httptest"
  "net/url"
@@ -12,45 +19,123 @@ import (
  "testing"
  "time"
 )
-// This is a negative-scope regression: an ordinary TLS client must not be
-// falsely reported as a successful resumable end-to-end connection until the
-// server-to-client direction is implemented and the target socket is retained.
-func TestExperimentalSOCKS5HTTPSIncompleteFailsClosed(t *testing.T){
- ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
- var accepts atomic.Int64
- server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  accepts.Add(1);_,_=io.WriteString(w,"isolated-loopback-response")
- }))
- defer server.Close()
- cfg:=testSecureConfig(t)
- token:=newSession(77)
- lab,e:=NewStreamLab(ctx,cfg,token,500*time.Millisecond)
- if e!=nil{t.Fatal(e)}
- defer lab.Close()
- trust:=x509.NewCertPool();trust.AddCert(server.Certificate())
- client:=&http.Client{Transport:&http.Transport{
+func newLoopbackHTTPClient(t *testing.T,lab *StreamLab,cert *x509.Certificate)*http.Client{
+ t.Helper()
+ pool:=x509.NewCertPool();pool.AddCert(cert)
+ tr:=&http.Transport{
   Proxy:http.ProxyURL(&url.URL{Scheme:"socks5",Host:lab.SOCKSAddr()}),
-  TLSClientConfig:&tls.Config{RootCAs:trust},
- },Timeout:900*time.Millisecond}
- response,err:=client.Get(server.URL)
- if response!=nil{response.Body.Close()}
- if err==nil{t.Fatal("must not claim a successful HTTPS response while downstream relay is missing")}
- snap:=lab.Snapshot()
- if snap.SOCKSAccepts!=1||snap.TargetDials!=1{
-  t.Fatalf("expected one SOCKS and one target TCP socket, got %+v",snap)
+  TLSClientConfig:&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12},
+  DisableKeepAlives:true,
+  ForceAttemptHTTP2:false,
  }
- if accepts.Load()!=1{t.Fatalf("expected one upstream GET, got %d",accepts.Load())}
- t.Logf("SOCKS_SUBSET_JSON {\"case\":\"GET-downstream-not-implemented\",\"correctly_rejected\":true,\"socks_accepts\":%d,\"target_dials\":%d,\"http_gets\":%d}",snap.SOCKSAccepts,snap.TargetDials,accepts.Load())
+ t.Cleanup(tr.CloseIdleConnections)
+ return &http.Client{Transport:tr,Timeout:5*time.Second}
 }
-// Confirm the test-only listener itself rejects an unverified certificate and
-// never silently falls back after credential failures.
-func TestExperimentalSOCKS5LocalOnlyAndStateCaps(t *testing.T){
+func TestLoopbackSOCKS5HTTPSFullDuplexResume(t *testing.T){
+ cases:=[]struct{name,method,faultDir string; faultAt uint64; stopTCP bool; wantSuccess bool}{
+  {"get-healthy","GET","",0,false,true},
+  {"post-healthy","POST","",0,false,true},
+  {"get-quic-downstream-break","GET","down",32768,false,true},
+  {"post-quic-upstream-break","POST","up",16384,false,true},
+  {"get-both-paths-fail","GET","down",32768,true,false},
+ }
+ for _,tc:=range cases{t.Run(tc.name,func(t *testing.T){
+  ctx,cancel:=context.WithTimeout(context.Background(),7*time.Second);defer cancel()
+  var requests,posts atomic.Int64
+  requestBody:=bytes.Repeat([]byte("post-body-data-"),6000)
+  responseBody:=bytes.Repeat([]byte("get-response-data-"),6000)
+  server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+   requests.Add(1)
+   if r.Method=="POST"{
+    posts.Add(1)
+    body,e:=io.ReadAll(io.LimitReader(r.Body,int64(len(requestBody))+1))
+    if e!=nil||!bytes.Equal(body,requestBody){http.Error(w,"upload mismatch",400);return}
+    w.Header().Set("Content-Length",fmt.Sprint(len(responseBody)))
+    _,_=w.Write(responseBody);return
+   }
+   if r.Method!="GET"{http.Error(w,"method",405);return}
+   w.Header().Set("Content-Length",fmt.Sprint(len(responseBody)))
+   _,_=w.Write(responseBody)
+  }))
+  defer server.Close()
+  lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(22),1500*time.Millisecond)
+  if e!=nil{t.Fatal(e)}
+  defer lab.Close()
+  if tc.faultDir!=""{lab.SetFaults(StreamFault{Direction:tc.faultDir,OnPath:"quic",At:tc.faultAt})}
+  if tc.stopTCP{lab.StopTCP()}
+  client:=newLoopbackHTTPClient(t,lab,server.Certificate())
+  start:=time.Now()
+  var req *http.Request
+  if tc.method=="POST"{req,e=http.NewRequest("POST",server.URL,bytes.NewReader(requestBody))}else{req,e=http.NewRequest("GET",server.URL,nil)}
+  if e!=nil{t.Fatal(e)}
+  resp,err:=client.Do(req)
+  var body []byte
+  if err==nil{
+   body,err=io.ReadAll(resp.Body);_ =resp.Body.Close()
+   if err==nil&&resp.StatusCode!=200{err=fmt.Errorf("status %d",resp.StatusCode)}
+  }else if resp!=nil{_ =resp.Body.Close()}
+  if (err==nil)!=tc.wantSuccess{t.Fatalf("HTTPS success=%v want=%v err=%v bodyLen=%d",err==nil,tc.wantSuccess,err,len(body))}
+  if tc.wantSuccess&&!bytes.Equal(body,responseBody){t.Fatalf("incomplete HTTPS response len=%d expected=%d",len(body),len(responseBody))}
+  snap:=lab.Snapshot()
+  if snap.SOCKSAccepts!=1||snap.TargetDials!=1{t.Fatalf("connection not retained: %+v",snap)}
+  if requests.Load()!=1{t.Fatalf("HTTP request replay or omission: requests=%d",requests.Load())}
+  if tc.method=="POST"&&posts.Load()!=1{t.Fatalf("POST delivered %d times",posts.Load())}
+  events:=lab.Events();resumes:=0
+  for _,ev:=range events{if ev.Name=="resume"&&ev.Path=="tcp"{resumes++}}
+  if tc.faultDir!=""&&snap.Faults!=1{t.Fatalf("fault injection not triggered: %+v",snap)}
+  if tc.wantSuccess&&tc.faultDir!=""&&resumes!=1{t.Fatalf("real TCP resume not selected: %+v",events)}
+  if tc.stopTCP&&resumes!=0{t.Fatalf("backup should fail, got %d resume",resumes)}
+  hash:=sha256.Sum256(body)
+  metric:=struct{
+   Case string `json:"case"`
+   Success bool `json:"success"`
+   SOCKSAccepts int64 `json:"socks_accepts"`
+   TargetDials int64 `json:"target_dials"`
+   Requests int64 `json:"http_requests"`
+   POSTs int64 `json:"post_requests"`
+   ResponseBytes int `json:"response_bytes"`
+   SHA256 string `json:"sha256"`
+   Faults int `json:"faults"`
+   Resumes int `json:"resumes"`
+   ElapsedMS int64 `json:"elapsed_ms"`
+  }{tc.name,err==nil,snap.SOCKSAccepts,snap.TargetDials,requests.Load(),posts.Load(),len(body),hex.EncodeToString(hash[:]),snap.Faults,resumes,time.Since(start).Milliseconds()}
+  raw,_:=json.Marshal(metric);t.Logf("SOCKS_STREAM_JSON %s",raw)
+  for _,ev:=range events{raw,_=json.Marshal(ev);t.Logf("SOCKS_PATH_JSON %s",raw)}
+ })}
+}
+func TestLoopbackSOCKS5HalfClose(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second);defer cancel()
+ ln,e:=net.Listen("tcp","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer ln.Close()
+ var targets atomic.Int64
+ go func(){
+  c,e:=ln.Accept();if e!=nil{return};defer c.Close();targets.Add(1)
+  b,e:=io.ReadAll(io.LimitReader(c,65536));if e!=nil{return}
+  if !bytes.Equal(b,[]byte("half-close")){return}
+  _,_=c.Write([]byte("reply-after-fin"))
+  if x,ok:=c.(*net.TCPConn);ok{_ =x.CloseWrite()}
+ }()
+ lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(21),time.Second);if e!=nil{t.Fatal(e)};defer lab.Close()
+ c,e:=net.DialTimeout("tcp",lab.SOCKSAddr(),time.Second);if e!=nil{t.Fatal(e)};defer c.Close()
+ _=c.SetDeadline(time.Now().Add(4*time.Second))
+ if _,e=c.Write([]byte{5,1,0});e!=nil{t.Fatal(e)}
+ var hello [2]byte;if _,e=io.ReadFull(c,hello[:]);e!=nil||hello!=[2]byte{5,0}{t.Fatalf("SOCKS method: %v %v",hello,e)}
+ addr:=ln.Addr().(*net.TCPAddr)
+ req:=[]byte{5,1,0,1,127,0,0,1,0,0};binary.BigEndian.PutUint16(req[8:],uint16(addr.Port))
+ if _,e=c.Write(req);e!=nil{t.Fatal(e)}
+ var reply [10]byte;if _,e=io.ReadFull(c,reply[:]);e!=nil||reply[1]!=0{t.Fatalf("connect reply %v err %v",reply,e)}
+ if _,e=c.Write([]byte("half-close"));e!=nil{t.Fatal(e)}
+ if e=c.(*net.TCPConn).CloseWrite();e!=nil{t.Fatal(e)}
+ b,e:=io.ReadAll(c)
+ if e!=nil||!bytes.Equal(b,[]byte("reply-after-fin")){t.Fatalf("half-close response %q, %v",b,e)}
+ if targets.Load()!=1||lab.Snapshot().TargetDials!=1{t.Fatal("target reconnected on FIN")}
+ t.Logf("SOCKS_HALF_CLOSE_JSON {\"delivered\":true,\"targets\":%d,\"reply\":%q}",targets.Load(),b)
+}
+func TestLoopbackSOCKS5IsolationNoRemoteTarget(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel()
- lab,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(87),120*time.Millisecond)
- if e!=nil{t.Fatal(e)}
- defer lab.Close()
- if _,e=lab.getSession(newSession(32),"example.org:443",[32]byte{},"quic");e==nil{t.Fatal("nonloopback target accepted")}
- if _,e=lab.getSession(newSession(32),"127.0.0.1:443",[32]byte{},"tcp");e==nil{t.Fatal("orphan TCP resume admitted")}
- snap:=lab.Snapshot()
- if snap.TargetDials!=0||snap.Remaining!=0{t.Fatal("unauthorized target opened")}
+ l,e:=NewStreamLab(ctx,testSecureConfig(t),newSession(24),100*time.Millisecond)
+ if e!=nil{t.Fatal(e)};defer l.Close()
+ p:=streamProof(l.token,newSession(19),"example.com:443")
+ if _,e=l.session(newSession(19),"example.com:443",p,"quic");e==nil{t.Fatal("nonloopback target admitted")}
+ if _,e=l.session(newSession(19),"127.0.0.1:443",p,"tcp");e==nil{t.Fatal("orphan TCP session permitted")}
+ if l.Snapshot().TargetDials!=0{t.Fatal("attempted forbidden dial")}
 }
