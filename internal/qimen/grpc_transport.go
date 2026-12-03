@@ -132,6 +132,11 @@ func (c *Client) dialGRPCTunnel(ctx context.Context,server,target string)(net.Co
 func (c *Client) openTunnel(ctx context.Context,server,target string)(net.Conn,error){
  mode:=c.TransportMode
  if mode=="quic" { return c.dialQUICOnly(ctx,server,target) }
+ if mode=="quic-fallback" {
+  if !c.QUICFallback { return nil,errors.New("QUIC fallback requires explicit opt-in") }
+  return c.dialQUICWithFallback(ctx,server,target)
+ }
+
  if c.Uplink=="quic-udp" && c.Downlink=="tls-tcp" {
   conn,e:=c.dialAsymQUIC(ctx,server,target)
   if e==nil{return conn,nil}
