@@ -20,7 +20,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -run 'TestRealSocketsAB|TestSessionIsolationAndBounds' -v -count=1 -timeout=75s ./internal/socketlab | tee socketlab-raw.log
+          go test -race -run 'Test(RealSocketsAB|SessionIsolationAndBounds|RealQUICMidStreamAbortAndRecovery|SocketSessionIsolationAcrossBothPaths|SenderBudgetHardLimit) | tee socketlab-raw.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: socketlab-real-ab-raw
+          path: socketlab-raw.log
+          if-no-files-found: error
+          retention-days: 14
+ -v -count=1 -timeout=75s ./internal/socketlab | tee socketlab-raw.log
       - uses: actions/upload-artifact@v4
         with:
           name: socketlab-real-ab-raw
