@@ -56,7 +56,19 @@ func (p *asymQUICPacketConn) Close()error{
  p.once.Do(func(){close(p.done);_ = p.tcp.Close();if p.udp!=nil{_ = p.udp.Close()}})
  return nil
 }
-func (p *asymQUICPacketConn) LocalAddr()net.Addr{return p.local}
+// Each server-side virtual PacketConn shares the physical UDP listener but
+// must have a distinct, stable address for quic-go's connection multiplexer.
+type asymQUICLocalAddr struct {
+ net.Addr
+ id [12]byte
+}
+func (a asymQUICLocalAddr) String() string {
+ return a.Addr.String()+"/"+hex.EncodeToString(a.id[:])
+}
+func (p *asymQUICPacketConn) LocalAddr()net.Addr{
+ if p.udp==nil{return asymQUICLocalAddr{Addr:p.local,id:p.id}}
+ return p.local
+}
 func (p *asymQUICPacketConn) SetDeadline(t time.Time)error{
  if err:=p.SetReadDeadline(t);err!=nil{return err};return p.SetWriteDeadline(t)
 }
