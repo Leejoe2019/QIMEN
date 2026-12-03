@@ -1,0 +1,29 @@
+name: Socketlab real loopback A/B evidence
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  socketlab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned dependencies
+        run: go mod tidy
+      - name: Actual QUIC and TLS TCP loopback A/B metrics
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -run 'TestRealSocketsAB|TestSessionIsolationAndBounds' -v -count=1 -timeout=75s ./internal/socketlab | tee socketlab-raw.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: socketlab-real-ab-raw
+          path: socketlab-raw.log
+          if-no-files-found: error
+          retention-days: 14
