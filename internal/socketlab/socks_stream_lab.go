@@ -82,6 +82,7 @@ type StreamLab struct{
  mu sync.Mutex
  sessions map[[16]byte]*streamSession
  events []StreamEvent
+ emit func(StreamEvent)
  faults []StreamFault
  faultCount int
  targetDials,socksAccepts atomic.Int64
@@ -128,7 +129,11 @@ func (l *StreamLab) ServeDetached(ctx context.Context)error {
 }
 func(l *StreamLab) StopTCP(){l.failTCP.Store(true)}
 func(l *StreamLab) SetFaults(f ...StreamFault){l.mu.Lock();l.faults=append([]StreamFault(nil),f...);l.mu.Unlock()}
-func(l *StreamLab) log(e StreamEvent){l.mu.Lock();l.events=append(l.events,e);l.mu.Unlock()}
+func(l *StreamLab) log(e StreamEvent){
+ l.mu.Lock();l.events=append(l.events,e);emit:=l.emit;l.mu.Unlock()
+ if emit!=nil{emit(e)}
+}
+func(l *StreamLab) SetEventSink(f func(StreamEvent)){l.mu.Lock();l.emit=f;l.mu.Unlock()}
 func(l *StreamLab) Events()[]StreamEvent{l.mu.Lock();defer l.mu.Unlock();return append([]StreamEvent(nil),l.events...)}
 func(l *StreamLab) cleanupLocked(){
  now:=time.Now()
