@@ -25,16 +25,6 @@ jobs:
         run: go test -race -timeout=75s -count=1 ./...
       - name: Go vet
         run: go vet ./...
-      - name: Deterministic A/B raw simulation metrics (CI only)
-        run: |
-          set -euo pipefail
-          go test -run TestABDeterministicPolicySimulation -count=1 -v ./internal/qimen | tee ab-policy-raw.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: qimen-ab-policy-raw
-          path: ab-policy-raw.log
-          if-no-files-found: error
-          retention-days: 14
 
   build:
     name: ${{ matrix.goos }}-${{ matrix.goarch }}
