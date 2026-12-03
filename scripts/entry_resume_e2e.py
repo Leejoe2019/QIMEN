@@ -237,6 +237,95 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
             target.server_close()
             worker.join(timeout=2)
 
+def receive_exact(sock, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise AssertionError(f"premature SOCKS close after {len(data)} of {n} bytes")
+        data.extend(chunk)
+    return bytes(data)
+
+def halfclose_case():
+    with tempfile.TemporaryDirectory(prefix="qimen-halfclose-") as root:
+        folder = Path(root)
+        cert, key = make_cert(folder)
+        target_listener = socket.socket()
+        target_listener.bind(("127.0.0.1", 0))
+        target_listener.listen(2)
+        port = target_listener.getsockname()[1]
+        results = {"target_connections": 0, "request": b""}
+        def serve_target():
+            try:
+                target_listener.settimeout(4)
+                target_sock, peer = target_listener.accept()
+                results["target_connections"] += 1
+                with target_sock:
+                    target_sock.settimeout(4)
+                    chunks = []
+                    while True:
+                        b = target_sock.recv(4096)
+                        if not b: break
+                        chunks.append(b)
+                    results["request"] = b"".join(chunks)
+                    target_sock.sendall(b"reply-after-tcp-fin")
+                    target_sock.shutdown(socket.SHUT_WR)
+            except Exception as ex:
+                results["error"] = str(ex)
+        thread = threading.Thread(target=serve_target, daemon=True)
+        thread.start()
+        relay_port = choose_port()
+        socks_port = choose_port()
+        relay = f"127.0.0.1:{relay_port}"
+        socks = f"127.0.0.1:{socks_port}"
+        server_cfg = folder / "server.json"
+        client_cfg = folder / "client.json"
+        server_cfg.write_text(json.dumps({
+            "listen":relay,"udp_listen":relay,"entry_resume":True,
+            "token":TOKEN,"tls_certificate_pem":cert.read_text(),
+            "tls_private_key_pem":key.read_text()
+        }))
+        client_cfg.write_text(json.dumps({
+            "listen":socks,"http_listen":"","servers":[relay],
+            "entry_resume":True,"transport_mode":"quic","token":TOKEN,
+            "tls_ca_pem":cert.read_text(),"tls_server_name":"localhost"
+        }))
+        server_log=folder/"server.log"
+        client_log=folder/"client.log"
+        try:
+            with run_service(SERVER, server_cfg, server_log) as server_process:
+                wait_log(server_process, server_log, "ENTRY_MODE server started")
+                with run_service(CLIENT, client_cfg, client_log) as client_process:
+                    wait_log(client_process, client_log, "QIMEN SOCKS5 listening")
+                    with socket.create_connection(("127.0.0.1", socks_port), timeout=3) as sock:
+                        sock.settimeout(4)
+                        sock.sendall(b"\\x05\\x01\\x00")
+                        assert receive_exact(sock, 2) == b"\\x05\\x00"
+                        req = b"\\x05\\x01\\x00\\x01" + socket.inet_aton("127.0.0.1") + port.to_bytes(2, "big")
+                        sock.sendall(req)
+                        reply = receive_exact(sock, 10)
+                        assert reply[:2] == b"\\x05\\x00",reply
+                        sock.sendall(b"one-direction-finished")
+                        sock.shutdown(socket.SHUT_WR)
+                        response = bytearray()
+                        while True:
+                            chunk = sock.recv(4096)
+                            if not chunk: break
+                            response.extend(chunk)
+                    assert bytes(response) == b"reply-after-tcp-fin", response
+                    thread.join(timeout=3)
+                    assert results.get("target_connections") == 1, results
+                    assert results.get("request") == b"one-direction-finished", results
+                    assert client_log.read_text().count("ENTRY_SOCKS_ACCEPT") == 1
+                    print("ENTRY_HALF_CLOSE_JSON " + json.dumps({
+                        "case":"same-SOCKS-target-TCP-half-close",
+                        "success":True,"target_connections":1,
+                        "socks_accepts":1,"reply":bytes(response).decode()
+                    }), flush=True)
+        finally:
+            target_listener.close()
+            thread.join(timeout=2)
+
 def main():
     scenarios = [
         ("get-healthy", "", 0, False, False, "GET", True),
@@ -251,7 +340,8 @@ def main():
     ]
     for args in scenarios:
         scenario(*args)
-    print("ENTRY_E2E_DONE scenarios=9", flush=True)
+    halfclose_case()
+    print("ENTRY_E2E_DONE scenarios=10", flush=True)
 
 if __name__ == "__main__":
     main()
