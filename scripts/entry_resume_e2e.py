@@ -203,6 +203,11 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                               if "ENTRY_PATH_JSON" in line]
                     tcp_attach = sum("path=tcp" in line and "event=attach" in line for line in events)
                     tcp_resume = sum("path=tcp" in line and "event=resume" in line for line in events)
+                    dedup_bytes = sum(
+                        int(line.split(" sent=")[1].split()[0])
+                        for line in events if "event=duplicate-suppressed" in line
+                    )
+                    initial_fallbacks = tcp_attach if udp_blackhole else 0
                     assert accepts == 1, (name, "SOCKS connection count", accepts)
                     wanted_target = 0 if auth_error else 1
                     assert target.tcp_accepts == wanted_target, (name, "target TCP dial count", target.tcp_accepts)
@@ -212,6 +217,8 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                         assert target.post_requests == 1, (name, "POST replay", target.post_requests)
                     if direction and expect:
                         assert tcp_resume == 1, (name, "missing live QUIC->TCP resume", events[-15:])
+                    if direction == "ack-down":
+                        assert dedup_bytes == 4096, (name, "ACK-loss dedup bytes", dedup_bytes)
                     if udp_blackhole:
                         assert tcp_attach == 1, (name, "missing initial TCP fallback", events[-12:])
                         assert tcp_resume == 0
@@ -226,7 +233,8 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                         "response_bytes": len(body), "response_sha256": hashlib.sha256(body).hexdigest(),
                         "socks_accepts": accepts, "target_tcp_dials": target.tcp_accepts,
                         "http_requests": target.http_requests, "post_requests": target.post_requests,
-                        "tcp_initial_fallbacks": tcp_attach, "tcp_resumes": tcp_resume,
+                        "tcp_initial_fallbacks": initial_fallbacks, "tcp_resumes": tcp_resume,
+                        "duplicate_suppressed_bytes": dedup_bytes,
                         "elapsed_ms": elapsed,
                     }
                     print("ENTRY_E2E_JSON " + json.dumps(record, sort_keys=True), flush=True)
