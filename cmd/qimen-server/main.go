@@ -24,6 +24,10 @@ type config struct {
  QUICUDPOnly bool `json:"quic_udp_only"`
  QUICDual bool `json:"quic_dual"`
  EntryResume bool `json:"entry_resume"`
+ EntryUDPBlackhole bool `json:"entry_udp_blackhole"`
+ EntryFaultDirection string `json:"entry_fault_direction"`
+ EntryFaultAfter uint64 `json:"entry_fault_after"`
+ EntryFailBackup bool `json:"entry_fail_backup"`
 	Token             string `json:"token"`
 	TLSCertificatePEM string `json:"tls_certificate_pem"`
 	TLSPrivateKeyPEM  string `json:"tls_private_key_pem"`
@@ -59,7 +63,10 @@ func loadConfig(path string) (config, error) {
 		c.UDPListen = "-"
 	}
  if c.EntryResume && (c.QUICDual||c.QUICUDPOnly||c.UDPListen=="-") {return c,fmt.Errorf("entry_resume requires udp_listen and excludes other QUIC modes")}
- if c.EntryResume && c.Listen!="127.0.0.1:43" && c.Listen!="127.0.0.1:0" {return c,fmt.Errorf("entry_resume restricted to loopback TCP for CI")}
+ if c.EntryResume && !strings.HasPrefix(c.Listen,"127.0.0.1:"){return c,fmt.Errorf("entry_resume restricted to loopback TCP for CI")}
+ if (c.EntryUDPBlackhole||c.EntryFaultDirection!=""||c.EntryFailBackup)&&!c.EntryResume{return c,fmt.Errorf("entry fault controls require entry_resume")}
+ if c.EntryFaultDirection!=""&&c.EntryFaultDirection!="up"&&c.EntryFaultDirection!="down"&&c.EntryFaultDirection!="ack-down"{return c,fmt.Errorf("invalid entry fault direction")}
+ if c.EntryFaultDirection!=""&&c.EntryFaultAfter==0{return c,fmt.Errorf("entry fault requires positive threshold")}
  if c.EntryResume && !strings.HasPrefix(c.UDPListen,"127.0.0.1:"){return c,fmt.Errorf("entry_resume restricted to loopback UDP for CI")}
  if c.QUICDual && c.QUICUDPOnly {return c,fmt.Errorf("quic_dual and quic_udp_only are mutually exclusive")}
  if c.QUICDual && c.UDPListen=="-" {return c,fmt.Errorf("quic_dual requires udp_listen")}
@@ -114,7 +121,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, QUICUDPOnly: c.QUICUDPOnly, QUICDual: c.QUICDual, EntryResume:c.EntryResume, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
+	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, QUICUDPOnly: c.QUICUDPOnly, QUICDual: c.QUICDual, EntryResume:c.EntryResume, EntryUDPBlackhole:c.EntryUDPBlackhole, EntryFaultDirection:c.EntryFaultDirection, EntryFaultAfter:c.EntryFaultAfter, EntryFailBackup:c.EntryFailBackup, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
 	if err := s.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
