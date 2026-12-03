@@ -1,0 +1,30 @@
+name: Isolated SOCKS5 stream resume loopback
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-socks-resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned Go modules
+        run: go mod tidy
+      - name: Run real loopback GET POST recovery three times with race detector
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -run '^TestLoopbackSOCKS5' -count=3 -v -timeout=120s ./internal/socketlab > socks-stream-raw.log 2>&1
+          cat socks-stream-raw.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qimen-socks-resume-loopback-raw
+          path: socks-stream-raw.log
+          retention-days: 14
+          if-no-files-found: error
