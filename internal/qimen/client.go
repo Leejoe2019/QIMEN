@@ -31,6 +31,11 @@ type Client struct {
  Downlink string
  UDPCopies int
  AsymFallback bool
+ // QUIC fallback is a connect-time policy only: existing streams never migrate.
+ QUICFallback bool
+ QUICFallbackHoldDown time.Duration
+ fallbackMu sync.Mutex
+ fallbackUntil map[string]time.Time
  grpcMu sync.Mutex
  grpcConns map[string]*grpcgo.ClientConn
 	mu            sync.RWMutex
@@ -69,7 +74,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.mu.Lock()
 	c.stats = make(map[string]PathStat)
 	c.mu.Unlock()
-	if c.TransportMode!="quic" { c.checkPaths(ctx) }
+	if c.TransportMode!="quic" && c.TransportMode!="quic-fallback" { c.checkPaths(ctx) }
 	go func(){<-ctx.Done();c.closeGRPCConns()}()
 	ln, err := net.Listen("tcp", c.Listen)
 	if err != nil {
@@ -77,7 +82,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	defer ln.Close()
 	go func() { <-ctx.Done(); ln.Close() }()
-	if c.TransportMode!="quic" { go c.probeLoop(ctx) }
+	if c.TransportMode!="quic" && c.TransportMode!="quic-fallback" { go c.probeLoop(ctx) }
 	if c.HTTPListen != "" {
 		go func() {
 			if err := c.serveHTTP(ctx); err != nil && ctx.Err() == nil {
