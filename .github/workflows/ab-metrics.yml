@@ -1,0 +1,28 @@
+name: Isolated A/B raw metrics
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned dependencies
+        run: go mod tidy
+      - name: Export fixed-seed simulation metrics
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -run TestABDeterministicPolicySimulation -count=1 -v ./internal/qimen | tee ab-policy-raw.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qimen-ab-policy-raw
+          path: ab-policy-raw.log
+          if-no-files-found: error
+          retention-days: 14
