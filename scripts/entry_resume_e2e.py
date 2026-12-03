@@ -346,10 +346,14 @@ def main():
         ("wrong-certificate", "", 0, False, False, "GET", False, "certificate"),
         ("get-ack-loss", "ack-down", 32768, False, False, "GET", True),
     ]
+    if os.environ.get("QIMEN_WINDOWS_SUBSET") == "1":
+        wanted = {"get-healthy", "udp-blackhole-fallback", "get-quic-interrupt", "post-quic-interrupt", "both-paths-fail"}
+        scenarios = [args for args in scenarios if args[0] in wanted]
     for args in scenarios:
         scenario(*args)
-    halfclose_case()
-    print("ENTRY_E2E_DONE scenarios=10", flush=True)
+    if os.environ.get("QIMEN_WINDOWS_SUBSET") != "1":
+        halfclose_case()
+    print(f"ENTRY_E2E_DONE scenarios={len(scenarios) + (0 if os.environ.get('QIMEN_WINDOWS_SUBSET') == '1' else 1)}", flush=True)
 
 if __name__ == "__main__":
     main()
