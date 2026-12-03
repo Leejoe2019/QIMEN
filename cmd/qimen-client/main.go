@@ -60,7 +60,7 @@ func loadConfig(path string) (config, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = "127.0.0.1:1080"
 	}
-	if cfg.HTTPListen == "" {
+	if cfg.HTTPListen == "" && !cfg.EntryResume {
 		cfg.HTTPListen = "127.0.0.1:1081"
 	}
 	if cfg.TransportMode=="" {cfg.TransportMode="auto"}
@@ -69,6 +69,7 @@ func loadConfig(path string) (config, error) {
  if cfg.TransportMode!="auto" && cfg.TransportMode!="tcp" && cfg.TransportMode!="grpc" && cfg.TransportMode!="quic" && cfg.TransportMode!="quic-fallback" {return cfg,errors.New("invalid transport_mode: must be auto, tcp, grpc, quic or quic-fallback")}
  if cfg.EntryResume && cfg.TransportMode!="quic" {return cfg,errors.New("entry_resume requires transport_mode quic")}
  if cfg.EntryResume && (cfg.HTTPListen!="" && cfg.HTTPListen!="-") {return cfg,errors.New("entry_resume requires http_listen disabled with -")}
+ if cfg.EntryResume && !strings.HasPrefix(cfg.Listen,"127.0.0.1:"){return cfg,errors.New("entry_resume requires local SOCKS5 loopback bind")}
  if cfg.TransportMode=="quic-fallback" && !cfg.QUICFallback {return cfg,errors.New("quic-fallback requires quic_fallback: true")}
  if cfg.QUICFallbackHoldDown!="" {d,e:=time.ParseDuration(cfg.QUICFallbackHoldDown);if e!=nil||d<=0||d>time.Minute{return cfg,errors.New("invalid quic_fallback_hold_down")}}
  if cfg.Uplink=="" {cfg.Uplink="auto"}
