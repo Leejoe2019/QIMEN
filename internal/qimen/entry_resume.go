@@ -2,8 +2,6 @@ package qimen
 
 import (
  "context"
- "crypto/sha256"
- "crypto/tls"
  "errors"
  "fmt"
  "net"
