@@ -63,7 +63,7 @@ func loadConfig(path string) (config, error) {
 	if cfg.TransportMode=="" {cfg.TransportMode="auto"}
  if cfg.HelloSplit=="" {cfg.HelloSplit="adaptive"}
  if cfg.HelloSplit!="adaptive"&&cfg.HelloSplit!="off"&&cfg.HelloSplit!="split1"&&cfg.HelloSplit!="split5"{return cfg,errors.New("invalid tls_hello_split") }
- if cfg.TransportMode!="auto" && cfg.TransportMode!="tcp" && cfg.TransportMode!="grpc" {return cfg,errors.New("invalid transport_mode: must be auto, tcp or grpc")}
+ if cfg.TransportMode!="auto" && cfg.TransportMode!="tcp" && cfg.TransportMode!="grpc" && cfg.TransportMode!="quic" {return cfg,errors.New("invalid transport_mode: must be auto, tcp, grpc or quic")}
  if cfg.Uplink=="" {cfg.Uplink="auto"}
  if cfg.Downlink=="" {cfg.Downlink="auto"}
  if !(cfg.Uplink=="auto" && cfg.Downlink=="auto") && !(cfg.Uplink=="quic-udp" && cfg.Downlink=="tls-tcp") {
