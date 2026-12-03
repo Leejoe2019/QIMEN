@@ -36,6 +36,7 @@ func TestLoopbackSOCKS5HTTPSFullDuplexResume(t *testing.T){
   {"get-healthy","GET","",0,false,true},
   {"post-healthy","POST","",0,false,true},
   {"get-quic-downstream-break","GET","down",32768,false,true},
+  {"get-downstream-ack-lost","GET","ack-down",32768,false,true},
   {"post-quic-upstream-break","POST","up",16384,false,true},
   {"get-both-paths-fail","GET","down",32768,true,false},
  }
@@ -84,6 +85,7 @@ func TestLoopbackSOCKS5HTTPSFullDuplexResume(t *testing.T){
   for _,ev:=range events{if ev.Name=="resume"&&ev.Path=="tcp"{resumes++}}
   if tc.faultDir!=""&&snap.Faults!=1{t.Fatalf("fault injection not triggered: %+v",snap)}
   if tc.wantSuccess&&tc.faultDir!=""&&resumes!=1{t.Fatalf("real TCP resume not selected: %+v",events)}
+  if tc.faultDir=="ack-down"&&snap.DuplicateBytes==0{t.Fatal("lost downstream ACK did not exercise duplicate suppression")}
   if tc.stopTCP&&resumes!=0{t.Fatalf("backup should fail, got %d resume",resumes)}
   hash:=sha256.Sum256(body)
   metric:=struct{
@@ -96,9 +98,10 @@ func TestLoopbackSOCKS5HTTPSFullDuplexResume(t *testing.T){
    ResponseBytes int `json:"response_bytes"`
    SHA256 string `json:"sha256"`
    Faults int `json:"faults"`
+   DuplicateBytes uint64 `json:"duplicate_bytes"`
    Resumes int `json:"resumes"`
    ElapsedMS int64 `json:"elapsed_ms"`
-  }{tc.name,err==nil,snap.SOCKSAccepts,snap.TargetDials,requests.Load(),posts.Load(),len(body),hex.EncodeToString(hash[:]),snap.Faults,resumes,time.Since(start).Milliseconds()}
+  }{tc.name,err==nil,snap.SOCKSAccepts,snap.TargetDials,requests.Load(),posts.Load(),len(body),hex.EncodeToString(hash[:]),snap.Faults,snap.DuplicateBytes,resumes,time.Since(start).Milliseconds()}
   raw,_:=json.Marshal(metric);t.Logf("SOCKS_STREAM_JSON %s",raw)
   for _,ev:=range events{raw,_=json.Marshal(ev);t.Logf("SOCKS_PATH_JSON %s",raw)}
  })}
