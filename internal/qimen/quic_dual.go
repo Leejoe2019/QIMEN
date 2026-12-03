@@ -5,7 +5,6 @@ import (
  "crypto/tls"
  "errors"
  "fmt"
- "net"
 
  quic "github.com/quic-go/quic-go"
 )
