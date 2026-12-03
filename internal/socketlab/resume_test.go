@@ -108,6 +108,6 @@ func TestAutomaticResumeCapsDeliveryOnceAndGC(t *testing.T){
  if e!=nil||!m.Success||m.Deliveries!=1{t.Fatalf("initial delivery: %v %+v",e,m)}
  // A completion tombstone must never commit a second logical delivery.
  _,_ =l.Run(ctx,id,p,k,0,230*time.Millisecond)
- _,held,delivered,_,_=l.Counters();if held!=0||delivered!=1{t.Fatalf("duplicate delivery or leaked memory %d %d",held,delivered)}
+ _,held,delivered,_,_:=l.Counters();if held!=0||delivered!=1{t.Fatalf("duplicate delivery or leaked memory %d %d",held,delivered)}
  _=owner // identities are hashed and checked in the server session state
 }
