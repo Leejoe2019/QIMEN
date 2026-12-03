@@ -26,7 +26,9 @@ jobs:
       - name: Go vet
         run: go vet ./...
       - name: Deterministic A/B raw simulation metrics (CI only)
-        run: go test -run TestABDeterministicPolicySimulation -count=1 -v ./internal/qimen | tee ab-policy-raw.log
+        run: |
+          set -euo pipefail
+          go test -run TestABDeterministicPolicySimulation -count=1 -v ./internal/qimen | tee ab-policy-raw.log
       - uses: actions/upload-artifact@v4
         with:
           name: qimen-ab-policy-raw
