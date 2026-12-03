@@ -61,6 +61,8 @@ func isQUICSecurityFailure(err error)bool{
  var unknown x509.UnknownAuthorityError
  var invalid x509.CertificateInvalidError
  var hostname x509.HostnameError
+ var postTLS *quicPostHandshakeError
+ if errors.As(err,&postTLS){return true}
  if errors.As(err,&certErr)||errors.As(err,&unknown)||errors.As(err,&invalid)||errors.As(err,&hostname){return true}
  return strings.Contains(err.Error(),"QUIC relay rejected:") || strings.Contains(err.Error(),"requires TLS certificate verification")
 }
