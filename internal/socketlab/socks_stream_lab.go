@@ -53,6 +53,7 @@ type StreamResult struct{
  PeakPending int `json:"peak_pending"`
  Remaining int `json:"remaining"`
  Faults int `json:"faults"`
+ DuplicateBytes uint64 `json:"duplicate_bytes"`
 }
 type streamSession struct{
  id [16]byte
@@ -83,6 +84,7 @@ type StreamLab struct{
  faults []StreamFault
  faultCount int
  targetDials,socksAccepts atomic.Int64
+ duplicateBytes atomic.Uint64
  failTCP atomic.Bool
  stopOnce sync.Once
 }
@@ -117,14 +119,14 @@ func(l *StreamLab) Events()[]StreamEvent{l.mu.Lock();defer l.mu.Unlock();return 
 func(l *StreamLab) cleanupLocked(){
  now:=time.Now()
  for id,s:=range l.sessions{
-  s.mu.Lock();expired:=now.Sub(s.last)>l.ttl
+  s.mu.Lock();expired:=!s.active&&now.Sub(s.last)>l.ttl
   if expired{s.closed=true;_ =s.target.Close()};s.mu.Unlock()
   if expired{delete(l.sessions,id)}
  }
 }
 func(l *StreamLab) Snapshot()StreamResult{
  l.mu.Lock();defer l.mu.Unlock();l.cleanupLocked()
- m:=StreamResult{TargetDials:l.targetDials.Load(),SOCKSAccepts:l.socksAccepts.Load(),EventCount:len(l.events),Remaining:len(l.sessions),Faults:l.faultCount}
+ m:=StreamResult{TargetDials:l.targetDials.Load(),SOCKSAccepts:l.socksAccepts.Load(),EventCount:len(l.events),Remaining:len(l.sessions),Faults:l.faultCount,DuplicateBytes:l.duplicateBytes.Load()}
  for _,s:=range l.sessions{s.mu.Lock();m.TargetBytesUp+=s.up;m.TargetBytesDown+=uint64(len(s.downData));m.PeakPending+=len(s.downData);s.mu.Unlock()}
  return m
 }
@@ -256,6 +258,9 @@ func (l *StreamLab) handleTransport(c io.ReadWriteCloser,path string,kill func()
    s.mu.Lock();upLimit:=s.up;downLimit:=uint64(len(s.downData));prev:=s.downAck;s.mu.Unlock()
    _,newDown,_,_,e:=parseAck(bytes.NewReader(wire),l.token,id,upLimit,downLimit)
    if e!=nil||newDown<prev{return}
+   // Simulate a received but uncommitted downstream ACK. The client
+   // has already written those bytes to its original SOCKS connection.
+   if l.inject(path,"ack-down",newDown){kill();return}
    s.mu.Lock();if newDown>=s.downAck{s.downAck=newDown;s.last=time.Now()};s.mu.Unlock()
   case 5: // true source half-close, not a QUIC path loss
    var dir [1]byte;if _,e:=io.ReadFull(c,dir[:]);e!=nil||dir[0]!=0{return}
@@ -322,7 +327,7 @@ func (l *StreamLab) connectHop(ctx context.Context,path string,id [16]byte,targe
 }
 type socksRead struct{buf []byte;err error}
 func (l *StreamLab) relaySOCKS(local net.Conn,hop *streamHop,id [16]byte,target string)error{
- defer hop.Close()
+ defer func(){hop.Close()}()
  ctx,cancel:=context.WithTimeout(l.ctx,6*time.Second);defer cancel()
  // Only one unread 4096-byte chunk is retained, plus a 2MiB downstream
  // duplicate-verification history; the source TCP socket applies backpressure.
@@ -398,6 +403,8 @@ func (l *StreamLab) relaySOCKS(local net.Conn,hop *streamHop,id [16]byte,target 
        duplicate=downDelivered-off
        if duplicate>uint64(len(p)){duplicate=uint64(len(p))}
        if !bytes.Equal(downHistory[off:off+duplicate],p[:duplicate]){return ErrStreamAuth}
+       l.duplicateBytes.Add(duplicate)
+       l.log(StreamEvent{Direction:"down",Path:"active",Ack:downDelivered,Sent:duplicate,Name:"duplicate-suppressed"})
       }
       newData:=p[duplicate:]
       if len(newData)>0{
