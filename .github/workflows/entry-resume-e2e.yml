@@ -1,0 +1,34 @@
+name: Actual QIMEN entry resume HTTPS E2E
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-two-process-https:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned Go modules
+        run: go mod tidy
+      - name: Build actual QIMEN command programs
+        run: |
+          go build -o /tmp/qimen-client-e2e ./cmd/qimen-client
+          go build -o /tmp/qimen-server-e2e ./cmd/qimen-server
+      - name: Real local HTTPS GET POST through two QIMEN processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/entry_resume_e2e.py 2>&1 | tee actual-entry-raw.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qimen-actual-entry-resume-raw
+          path: actual-entry-raw.log
+          if-no-files-found: warn
+          retention-days: 14
