@@ -21,6 +21,7 @@ import (
 type config struct {
 	Listen            string `json:"listen"`
 	UDPListen         string `json:"udp_listen"`
+ QUICUDPOnly bool `json:"quic_udp_only"`
 	Token             string `json:"token"`
 	TLSCertificatePEM string `json:"tls_certificate_pem"`
 	TLSPrivateKeyPEM  string `json:"tls_private_key_pem"`
@@ -106,7 +107,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
+	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, QUICUDPOnly: c.QUICUDPOnly, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
 	if err := s.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
