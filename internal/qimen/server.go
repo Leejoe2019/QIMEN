@@ -18,6 +18,7 @@ import (
 type Server struct {
 	Listen       string
 	UDPListen    string
+ QUICUDPOnly bool
 	TLSConfig    *tls.Config
 	Token        string
 	DialTimeout  time.Duration
@@ -43,6 +44,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.Listen == "" {
 		s.Listen = ":8443"
 	}
+ if s.QUICUDPOnly { return s.serveQUICOnly(ctx) }
 	s.asymQUICSlots = make(chan struct{}, 64)
  tcpTLS := s.TLSConfig.Clone()
  tcpTLS.NextProtos = append(tcpTLS.NextProtos, "h2")
