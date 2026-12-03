@@ -13,7 +13,7 @@ import (
 // NewDetachedServer is an isolated entry-mode relay: it creates exactly one
 // server process's TCP and UDP listeners on the same loopback numeric port.
 // It does NOT start the old in-process SOCKS test fixture.
-func NewDetachedServer(parent context.Context,cert *tls.Config,token [16]byte,tcpAddr,udpAddr string,ttl time.Duration)(*StreamLab,error){
+func NewDetachedServer(parent context.Context,cert *tls.Config,token [16]byte,tcpAddr,udpAddr string,ttl time.Duration,udpDisabled bool)(*StreamLab,error){
  if cert==nil||len(cert.Certificates)==0||cert.InsecureSkipVerify||token==([16]byte{}){return nil,ErrStreamAuth}
  tcpIP,tcpPort,e:=net.SplitHostPort(tcpAddr);if e!=nil||tcpIP!="127.0.0.1"{return nil,ErrStreamAuth}
  udpIP,udpPort,e:=net.SplitHostPort(udpAddr);if e!=nil||udpIP!="127.0.0.1"||tcpPort!=udpPort{return nil,ErrStreamAuth}
@@ -23,12 +23,15 @@ func NewDetachedServer(parent context.Context,cert *tls.Config,token [16]byte,tc
  tcp,e:=tls.Listen("tcp",tcpAddr,tc)
  if e!=nil{cancel();return nil,e}
  qc:=tc.Clone();qc.NextProtos=[]string{streamALPN}
- udp,e:=quic.ListenAddr(udpAddr,qc,&quic.Config{MaxIdleTimeout:time.Second})
- if e!=nil{_ =tcp.Close();cancel();return nil,e}
+ var udp *quic.Listener
+ if !udpDisabled {
+  udp,e=quic.ListenAddr(udpAddr,qc,&quic.Config{MaxIdleTimeout:time.Second})
+  if e!=nil{_ =tcp.Close();cancel();return nil,e}
+ }
  lab:=&StreamLab{ctx:ctx,cancel:cancel,token:token,tls:tc,tcp:tcp,udp:udp,ttl:ttl,
   sessions:map[[16]byte]*streamSession{},allowTCPStart:true}
  go lab.acceptTCP()
- go lab.acceptQUIC()
+ if udp!=nil{go lab.acceptQUIC()}
  go func(){<-ctx.Done();lab.Close()}()
  return lab,nil
 }
@@ -51,11 +54,12 @@ func (l *StreamLab) HandleSOCKSConnection(c net.Conn) {
  l.handleSOCKS(c)
 }
 func (l *StreamLab) ServerAddresses()(string,string,error){
- if l.tcp==nil||l.udp==nil{return "","",errors.New("not a detached server")}
+ if l.tcp==nil{return "","",errors.New("not a detached server")}
+ if l.udp==nil{return l.tcp.Addr().String(),"disabled",nil}
  return l.tcp.Addr().String(),l.udp.Addr().String(),nil
 }
 func (l *StreamLab) ServeUntilDone()error{
- if l.tcp==nil||l.udp==nil{return errors.New("not a detached server")}
+ if l.tcp==nil{return errors.New("not a detached server")}
  <-l.ctx.Done()
  l.Close()
  return nil
