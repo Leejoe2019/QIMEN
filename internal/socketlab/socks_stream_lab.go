@@ -333,6 +333,7 @@ func (l *StreamLab) uploadLoop(local net.Conn,hop *streamHop,id [16]byte,target 
    if n==0&&e!=nil{return e}
   }
   if uint64(len(pending))+hop.up>maxStreamBytes{return ErrStreamLimit}
+  if d,ok:=hop.socket.(interface{SetDeadline(time.Time)error});ok{_ =d.SetDeadline(time.Now().Add(350*time.Millisecond))}
   if e:=writeData(hop.socket,0,hop.up,pending);e==nil{
    var ackUp,ackDown uint64
    ackUp,ackDown,_,_,e=parseAck(hop.socket,l.token,id,hop.up+uint64(len(pending)),maxStreamBytes)
