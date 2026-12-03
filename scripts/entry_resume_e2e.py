@@ -299,12 +299,12 @@ def halfclose_case():
                     wait_log(client_process, client_log, "QIMEN SOCKS5 listening")
                     with socket.create_connection(("127.0.0.1", socks_port), timeout=3) as sock:
                         sock.settimeout(4)
-                        sock.sendall(b"\\x05\\x01\\x00")
-                        assert receive_exact(sock, 2) == b"\\x05\\x00"
-                        req = b"\\x05\\x01\\x00\\x01" + socket.inet_aton("127.0.0.1") + port.to_bytes(2, "big")
+                        sock.sendall(b"\x05\x01\x00")
+                        assert receive_exact(sock, 2) == b"\x05\x00"
+                        req = b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + port.to_bytes(2, "big")
                         sock.sendall(req)
                         reply = receive_exact(sock, 10)
-                        assert reply[:2] == b"\\x05\\x00",reply
+                        assert reply[:2] == b"\x05\x00",reply
                         sock.sendall(b"one-direction-finished")
                         sock.shutdown(socket.SHUT_WR)
                         response = bytearray()
