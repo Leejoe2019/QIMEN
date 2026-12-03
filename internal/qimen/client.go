@@ -33,6 +33,8 @@ type Client struct {
  AsymFallback bool
  // QUIC fallback is a connect-time policy only: existing streams never migrate.
  QUICFallback bool
+ // EntryResume enables the isolated loopback-only resumable SOCKS5 data path.
+ EntryResume bool
  QUICFallbackHoldDown time.Duration
  fallbackMu sync.Mutex
  fallbackUntil map[string]time.Time
@@ -99,7 +101,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		go c.handleSOCKS(conn)
+		if c.EntryResume { go c.handleSOCKSResume(conn) } else { go c.handleSOCKS(conn) }
 	}
 }
 
