@@ -45,8 +45,18 @@ func (g *quicGate) WriteTo(p []byte,addr net.Addr)(int,error){
 func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  body:=bytes.Repeat([]byte("QIMEN-real-transport-fallback-integrity-"),4096)
  wantHash:=sha256.Sum256(body)
- var gets atomic.Int64
+ var gets,posts atomic.Int64
+ postPayload:=bytes.Repeat([]byte("single-post-no-replay-"),1024)
+ postHash:=sha256.Sum256(postPayload)
  upstream:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Method=="POST"{
+   posts.Add(1)
+   payload,e:=io.ReadAll(io.LimitReader(r.Body,int64(len(postPayload)+1)))
+   if e!=nil||sha256.Sum256(payload)!=postHash{
+    http.Error(w,"POST integrity error",400);return
+   }
+   _,_=w.Write([]byte("POST_OK"));return
+  }
   if r.Method!="GET"{http.Error(w,"method",405);return}
   gets.Add(1)
   w.Header().Set("Content-Type","application/octet-stream")
@@ -136,12 +146,64 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  // All newly created QUIC handshakes time out; TLS/TCP stays live.
  run("udp-blackhole","tls-tcp")
  if gate.dropped.Load()==0{t.Fatal("UDP gate did not actually drop any packets")}
+ // A POST starts only after TCP fallback is selected. The proxy does not
+ // replay already-sent application data or re-issue the HTTP request.
+ postTransport:=&http.Transport{
+  Proxy:http.ProxyURL(&url.URL{Scheme:"socks5",Host:socksAddr}),
+  TLSClientConfig:&tls.Config{RootCAs:endpointRoots,MinVersion:tls.VersionTLS12},
+  DisableKeepAlives:true,
+ }
+ req,e:=http.NewRequest("POST",upstream.URL,bytes.NewReader(postPayload))
+ if e!=nil{t.Fatal(e)}
+ postResp,e:=(&http.Client{Transport:postTransport,Timeout:4*time.Second}).Do(req)
+ if e!=nil{t.Fatalf("POST via TCP fallback failed: %v",e)}
+ postResult,e:=io.ReadAll(postResp.Body)
+ _=postResp.Body.Close()
+ postTransport.CloseIdleConnections()
+ if e!=nil||postResp.StatusCode!=200||!bytes.Equal(postResult,[]byte("POST_OK")){
+  t.Fatalf("POST response invalid status=%d body=%q err=%v",postResp.StatusCode,postResult,e)
+ }
+ if posts.Load()!=1{t.Fatalf("POST target received %d requests, expected exactly one",posts.Load())}
+ t.Logf("ENTITY_POST_JSON {\"received\":%d,\"payload_bytes\":%d,\"sha256\":%q,\"response\":%q}",posts.Load(),len(postPayload),hex.EncodeToString(postHash[:]),postResult)
  gate.drop.Store(false)
  time.Sleep(160*time.Millisecond) // greater than configured hold-down
  run("udp-restored","quic")
  if quicSelected!=2||tcpSelected!=1{t.Fatalf("actual SOCKS path counts quic=%d tcp=%d",quicSelected,tcpSelected)}
  if gets.Load()!=3{t.Fatalf("expected 3 HTTPS GET requests, got %d",gets.Load())}
  t.Logf("ENTITY_AB_TOTAL {\"success\":3,\"quic\":%d,\"tcp\":%d,\"https_requests\":%d,\"udp_dropped\":%d,\"udp_forwarded\":%d}",quicSelected,tcpSelected,gets.Load(),gate.dropped.Load(),gate.forwarded.Load())
+ // With BOTH TCP and QUIC listeners up, authentication and certificate
+ // failures must not downgrade into an authenticated TCP session.
+ badRun:=func(name,token string,relayTLS *tls.Config){
+  t.Helper()
+  badAddr:=pickAddr(t)
+  badClient:=&Client{Listen:badAddr,Servers:[]string{addr},Token:token,
+   TLSConfig:relayTLS,TransportMode:"quic-fallback",QUICFallback:true,
+   DialTimeout:250*time.Millisecond,HelloSplit:"off"}
+  badDone:=make(chan error,1)
+  go func(){badDone<-badClient.Run(ctx)}()
+  _=connectRetry(t,badAddr).Close()
+  acceptedBefore:=tcpAccepted.Load()
+  requestedBefore:=gets.Load()
+  badTransport:=&http.Transport{
+   Proxy:http.ProxyURL(&url.URL{Scheme:"socks5",Host:badAddr}),
+   TLSClientConfig:&tls.Config{RootCAs:endpointRoots},
+   DisableKeepAlives:true,
+  }
+  response,err:=(&http.Client{Transport:badTransport,Timeout:2*time.Second}).Get(upstream.URL)
+  if response!=nil{_ =response.Body.Close()}
+  badTransport.CloseIdleConnections()
+  if err==nil{t.Fatalf("%s unexpectedly succeeded",name)}
+  // The refusal must happen before the TCP control listener is used.
+  if tcpAccepted.Load()!=acceptedBefore{t.Fatalf("%s downgraded to TCP: before=%d after=%d",name,acceptedBefore,tcpAccepted.Load())}
+  if gets.Load()!=requestedBefore{t.Fatalf("%s reached protected HTTPS target",name)}
+  t.Logf("ENTITY_SECURITY_JSON {\"case\":%q,\"rejected\":true,\"tcp_fallbacks\":0,\"target_requests\":0}",name)
+  // The entire parent context is cancelled at test cleanup; no background
+  // device operations or external network connections exist.
+  _=badDone
+ }
+ badRun("wrong-token","wrong-token",&tls.Config{RootCAs:roots,MinVersion:tls.VersionTLS13})
+ badRun("untrusted-relay-cert","entity-fallback-test-token",&tls.Config{RootCAs:x509.NewCertPool(),MinVersion:tls.VersionTLS13})
+ badRun("tls-verification-disabled","entity-fallback-test-token",&tls.Config{RootCAs:roots,MinVersion:tls.VersionTLS13,InsecureSkipVerify:true})
  cancel()
  select{case e:=<-clientDone:if e!=nil{t.Fatal(e)};case <-time.After(2*time.Second):t.Fatal("SOCKS client shutdown")}
 }
