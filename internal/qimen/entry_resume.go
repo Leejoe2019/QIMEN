@@ -8,25 +8,10 @@ import (
  "fmt"
  "net"
  "strings"
- "sync"
  "time"
-
- "github.com/Leejoe2019/QIMEN/internal/socketlab"
 )
 
-// EntryResume intentionally uses a distinct isolated listener and wire
-// format, not the production QIMEN bridge, and never changes default modes.
-// A future release must remove loopback confinement only after security review.
-var entryResumeMu sync.Mutex
-var entryResumeLab *socketlab.StreamLab
-
-func newEntryResumeLab(ctx context.Context,cert *tls.Config,token string)(*socketlab.StreamLab,error){
- if !strings.HasPrefix(token,"")||token==""{return nil,errors.New("entry resume token missing")}
- if len(token)>64{return nil,errors.New("entry resume token maximum 64 bytes")}
- var key [16]byte
- digest:=sha256.Sum256([]byte(token));copy(key[:],digest[:16])
- return socketlab.NewStreamLab(ctx,cert,key,2*time.Second)
-}
+// EntryResume is a default-off, loopback-confined test gate.
 func (s *Server) serveEntryResume(ctx context.Context)error{
  if s.UDPListen=="-"||s.UDPListen==""{return errors.New("entry resume requires UDP listener")}
  if !strings.HasPrefix(s.Listen,"127.0.0.1:")||!strings.HasPrefix(s.UDPListen,"127.0.0.1:"){return errors.New("entry resume is restricted to 127.0.0.1")}
