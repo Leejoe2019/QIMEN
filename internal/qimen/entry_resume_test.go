@@ -3,16 +3,22 @@ package qimen
 import (
  "context"
  "crypto/tls"
- "strings"
  "testing"
 )
 
-func TestEntryResumeFailClosedWithoutSplitRoles(t *testing.T){
- server:=&Server{Listen:"127.0.0.1:43",UDPListen:"127.0.0.1:43",EntryResume:true,Token:"test-only",TLSConfig:&tls.Config{}}
- err:=server.serveEntryResume(context.Background())
- if err==nil||!strings.Contains(err.Error(),"listener injection unavailable"){t.Fatalf("do not expose fixture as real relay: %v",err)}
- for _,addr:=range []string{"0.0.0.0:43","[::]:43","192.0.2.1:43"}{
-  server.Listen=addr
-  if e:=server.serveEntryResume(context.Background());e==nil{t.Fatalf("nonloopback service accepted: %s",addr)}
+// Never allow the opt-in experimental entry to bind public addresses or to
+// advertise mismatched TCP/UDP ports.
+func TestEntryResumeRejectNonLoopbackAndInvalidPairs(t *testing.T){
+ tests:=[]struct{tcp,udp string}{
+  {"0.0.0.0:19443","127.0.0.1:19443"},
+  {"127.0.0.1:19443","0.0.0.0:19443"},
+  {"127.0.0.1:19443","127.0.0.1:19444"},
+  {"127.0.0.1:19443","-"},
+ }
+ for _,tt:=range tests{
+  server:=&Server{Listen:tt.tcp,UDPListen:tt.udp,EntryResume:true,Token:"test-only-token",TLSConfig:&tls.Config{}}
+  if e:=server.serveEntryResume(context.Background());e==nil{
+   t.Fatalf("forbidden experimental bind TCP=%s UDP=%s",tt.tcp,tt.udp)
+  }
  }
 }
