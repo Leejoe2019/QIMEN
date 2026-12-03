@@ -284,7 +284,7 @@ func (l *StreamLab) handleSOCKS(local net.Conn){
  // A new local SOCKS socket is admitted once, independently of the hop.
  transport,e:=l.connectHop(l.ctx,"quic",id,target)
  if e!=nil{return}
- defer transport.Close()
+ defer transport.socket.Close()
  if e:=writeFull(local,[]byte{5,0,0,1,127,0,0,1,0,0});e!=nil{return}
  _=local.SetDeadline(time.Time{})
  // Experimental half-duplex baseline: client application data stays on the
