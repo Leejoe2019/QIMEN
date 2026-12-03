@@ -19,6 +19,7 @@ type Server struct {
 	Listen       string
 	UDPListen    string
  QUICUDPOnly bool
+ QUICDual bool
 	TLSConfig    *tls.Config
 	Token        string
 	DialTimeout  time.Duration
@@ -44,7 +45,9 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.Listen == "" {
 		s.Listen = ":8443"
 	}
+ if s.QUICUDPOnly && s.QUICDual{return errors.New("QUIC UDP-only and dual modes cannot both be enabled")}
  if s.QUICUDPOnly { return s.serveQUICOnly(ctx) }
+ if s.QUICDual {return s.serveQUICDual(ctx)}
 	s.asymQUICSlots = make(chan struct{}, 64)
  tcpTLS := s.TLSConfig.Clone()
  tcpTLS.NextProtos = append(tcpTLS.NextProtos, "h2")
