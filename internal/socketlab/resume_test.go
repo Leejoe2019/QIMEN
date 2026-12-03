@@ -3,6 +3,7 @@ package socketlab
 import (
  "context"
  "crypto/sha256"
+ "crypto/x509"
  "encoding/json"
  "errors"
  "fmt"
@@ -110,4 +111,27 @@ func TestAutomaticResumeCapsDeliveryOnceAndGC(t *testing.T){
  _,_ =l.Run(ctx,id,p,k,0,230*time.Millisecond)
  _,held,delivered,_,_:=l.Counters();if held!=0||delivered!=1{t.Fatalf("duplicate delivery or leaked memory %d %d",held,delivered)}
  _=owner // identities are hashed and checked in the server session state
+}
+
+func TestAutomaticResumeCertificateVerificationFailClosed(t *testing.T){
+ t.Run("untrusted-server-certificate",func(t *testing.T){
+  lab,token,ctx:=resumeTestLab(t,500*time.Millisecond)
+  lab.tls=lab.tls.Clone()
+  lab.tls.RootCAs=x509.NewCertPool()
+  m,e:=lab.Run(ctx,resumeTestID(),resumeTestPayload(),token,2,200*time.Millisecond)
+  if !errors.Is(e,ErrResumeSecurity)||m.Retries!=0{
+   t.Fatalf("bad server certificate caused insecure fallback: err=%v metrics=%+v",e,m)
+  }
+  sessions,retained,delivered,_,_:=lab.Counters()
+  if sessions!=0||retained!=0||delivered!=0{t.Fatal("untrusted TLS session was admitted")}
+ })
+ t.Run("verification-disabled",func(t *testing.T){
+  lab,token,ctx:=resumeTestLab(t,500*time.Millisecond)
+  lab.tls=lab.tls.Clone()
+  lab.tls.InsecureSkipVerify=true
+  m,e:=lab.Run(ctx,resumeTestID(),resumeTestPayload(),token,2,200*time.Millisecond)
+  if !errors.Is(e,ErrResumeSecurity)||m.Retries!=0{
+   t.Fatalf("disabled TLS verification was accepted: %v %+v",e,m)
+  }
+ })
 }
