@@ -14,6 +14,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Resolve pinned modules
+        run: go mod tidy
       - name: Build actual server and client commands
         run: |
           go build -o /tmp/qimen-entry-server ./cmd/qimen-server
