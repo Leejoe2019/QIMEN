@@ -109,7 +109,7 @@ def make_cert(directory):
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return cert, key
 
-def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, method="GET", expect=True):
+def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, method="GET", expect=True, auth_error=""):
     with tempfile.TemporaryDirectory(prefix="qimen-e2e-") as root:
         folder = Path(root)
         cert, key = make_cert(folder)
@@ -148,6 +148,18 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                 "tls_server_name": "localhost",
                 "dial_timeout": "2s",
             }
+            if auth_error == "token":
+                client_config["token"] = "CI-LOCAL-INCORRECT-SESSION-TOKEN"
+            if auth_error == "certificate":
+                other_cert = folder / "wrong.crt"
+                other_key = folder / "wrong.key"
+                subprocess.run([
+                    "openssl","req","-x509","-newkey","rsa:2048",
+                    "-keyout",str(other_key),"-out",str(other_cert),
+                    "-nodes","-days","1","-subj","/CN=localhost",
+                    "-addext","subjectAltName=IP:127.0.0.1,DNS:localhost"
+                ],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                client_config["tls_ca_pem"] = other_cert.read_text()
             s_cfg = folder / "server.json"
             c_cfg = folder / "client.json"
             s_cfg.write_text(json.dumps(server_config))
@@ -192,8 +204,9 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                     tcp_attach = sum("path=tcp" in line and "event=attach" in line for line in events)
                     tcp_resume = sum("path=tcp" in line and "event=resume" in line for line in events)
                     assert accepts == 1, (name, "SOCKS connection count", accepts)
-                    assert target.tcp_accepts == 1, (name, "target TCP dial count", target.tcp_accepts)
-                    assert target.http_requests == 1, (name, "HTTP application replay", target.http_requests)
+                    wanted_target = 0 if auth_error else 1
+                    assert target.tcp_accepts == wanted_target, (name, "target TCP dial count", target.tcp_accepts)
+                    assert target.http_requests == wanted_target, (name, "HTTP application replay", target.http_requests)
                     assert target.bad_post == 0
                     if method == "POST":
                         assert target.post_requests == 1, (name, "POST replay", target.post_requests)
@@ -204,8 +217,10 @@ def scenario(name, direction="", at=0, udp_blackhole=False, fail_backup=False, m
                         assert tcp_resume == 0
                     if not direction and not udp_blackhole:
                         assert tcp_resume == 0 and tcp_attach == 0
-                    if fail_backup:
+                    if fail_backup or auth_error:
                         assert tcp_resume == 0
+                    if auth_error:
+                        assert tcp_attach == 0, (name, "invalid authentication caused TCP downgrade")
                     record = {
                         "case": name, "ok": good, "expected_ok": expect,
                         "response_bytes": len(body), "response_sha256": hashlib.sha256(body).hexdigest(),
@@ -230,10 +245,13 @@ def main():
         ("get-quic-interrupt", "down", 32768, False, False, "GET", True),
         ("post-quic-interrupt", "up", 16384, False, False, "POST", True),
         ("both-paths-fail", "down", 32768, False, True, "GET", False),
+        ("wrong-token", "", 0, False, False, "GET", False, "token"),
+        ("wrong-certificate", "", 0, False, False, "GET", False, "certificate"),
+        ("get-ack-loss", "ack-down", 32768, False, False, "GET", True),
     ]
     for args in scenarios:
         scenario(*args)
-    print("ENTRY_E2E_DONE scenarios=6", flush=True)
+    print("ENTRY_E2E_DONE scenarios=9", flush=True)
 
 if __name__ == "__main__":
     main()
