@@ -24,7 +24,6 @@ import (
 // iptables / network-device configuration or a mocked QIMEN transport.
 type quicGate struct {
  net.PacketConn
- mu sync.Mutex
  drop atomic.Bool
  dropped atomic.Int64
  forwarded atomic.Int64
@@ -41,20 +40,6 @@ func (g *quicGate) ReadFrom(buf []byte)(int,net.Addr,error){
 func (g *quicGate) WriteTo(p []byte,addr net.Addr)(int,error){
  if g.drop.Load(){g.dropped.Add(1);return len(p),nil}
  return g.PacketConn.WriteTo(p,addr)
-}
-
-type countedDial struct {
- quic atomic.Int64
- tcp atomic.Int64
-}
-
-// Verify path selection without replacing the QIMEN client or server:
-// accepted tunnel types are inspected using the actual openTunnel method.
-func (m *countedDial) open(c *Client,ctx context.Context,server,target string)(net.Conn,string,error){
- conn,err:=c.openTunnel(ctx,server,target)
- if err!=nil{return nil,"none",err}
- if _,ok:=conn.(*quicOnlyStream);ok{m.quic.Add(1);return conn,"quic",nil}
- m.tcp.Add(1);return conn,"tls-tcp",nil
 }
 
 func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
@@ -85,6 +70,7 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  quicListener,err:=quic.Listen(gate,quicTLS,asymQUICSettings())
  if err!=nil{_ =udpConn.Close();_ =tcpListener.Close();t.Fatal(err)}
  var wg sync.WaitGroup
+ var tcpAccepted atomic.Int64
  wg.Add(2)
  go func(){defer wg.Done();_=server.serveQUICListener(ctx,quicListener)}()
  go func(){
@@ -92,6 +78,7 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
   for{
    conn,e:=tcpListener.Accept()
    if e!=nil{return}
+   tcpAccepted.Add(1)
    go server.ServeConn(conn)
   }
  }()
@@ -107,17 +94,13 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  _=connectRetry(t,socksAddr).Close()
  endpointRoots:=x509.NewCertPool()
  endpointRoots.AddCert(upstream.Certificate())
- counter:=&countedDial{}
- target:=upstream.Listener.Addr().String()
+ var quicSelected,tcpSelected int
  run:=func(name string,expected string){
   t.Helper()
   start:=time.Now()
-  probeCtx,done:=context.WithTimeout(ctx,2*time.Second)
-  con,path,e:=counter.open(client,probeCtx,addr,target)
-  done()
-  if e!=nil{t.Fatalf("%s path selection: %v",name,e)}
-  _=con.Close()
-  if path!=expected{t.Fatalf("%s selected %s, expected %s",name,path,expected)}
+  tcpBefore:=tcpAccepted.Load()
+  udpBefore:=gate.forwarded.Load()
+  dropsBefore:=gate.dropped.Load()
   transport:=&http.Transport{
    Proxy:http.ProxyURL(&url.URL{Scheme:"socks5",Host:socksAddr}),
    TLSClientConfig:&tls.Config{RootCAs:endpointRoots,MinVersion:tls.VersionTLS12},
@@ -132,7 +115,20 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
   if e!=nil||response.StatusCode!=200{t.Fatalf("%s response read error=%v status=%d",name,e,response.StatusCode)}
   hash:=sha256.Sum256(got)
   if hash!=wantHash{t.Fatalf("%s hash mismatch want=%x got=%x",name,wantHash,hash)}
-  t.Logf("ENTITY_AB_JSON {\"phase\":%q,\"selected\":%q,\"success\":true,\"status\":200,\"bytes\":%d,\"sha256\":%q,\"elapsed_ms\":%d,\"udp_dropped\":%d,\"udp_forwarded\":%d}",name,path,len(got),hex.EncodeToString(hash[:]),time.Since(start).Milliseconds(),gate.dropped.Load(),gate.forwarded.Load())
+  tcpDelta:=tcpAccepted.Load()-tcpBefore
+  udpDelta:=gate.forwarded.Load()-udpBefore
+  dropDelta:=gate.dropped.Load()-dropsBefore
+  selected:="quic"
+  if tcpDelta>0 {selected="tls-tcp"}
+  if selected!=expected {t.Fatalf("%s actual SOCKS path=%s, expected=%s, TCP accepts=%d UDP reads=%d",name,selected,expected,tcpDelta,udpDelta)}
+  if selected=="quic" {
+   if tcpDelta!=0||udpDelta==0{t.Fatalf("%s QUIC path counters tcp=%d udp=%d",name,tcpDelta,udpDelta)}
+   quicSelected++
+  }else{
+   if tcpDelta!=1||dropDelta==0{t.Fatalf("%s TCP path counters tcp=%d dropped=%d",name,tcpDelta,dropDelta)}
+   tcpSelected++
+  }
+  t.Logf("ENTITY_AB_JSON {\"phase\":%q,\"selected\":%q,\"success\":true,\"status\":200,\"bytes\":%d,\"sha256\":%q,\"elapsed_ms\":%d,\"tcp_accepts\":%d,\"udp_forwarded\":%d,\"udp_dropped\":%d}",name,selected,len(got),hex.EncodeToString(hash[:]),time.Since(start).Milliseconds(),tcpDelta,udpDelta,dropDelta)
  }
  // Real QUIC should be preferred when the UDP socket responds.
  run("udp-healthy","quic")
@@ -143,9 +139,9 @@ func TestEntityFallbackRecoverySOCKS5HTTPS(t *testing.T){
  gate.drop.Store(false)
  time.Sleep(160*time.Millisecond) // greater than configured hold-down
  run("udp-restored","quic")
- if counter.quic.Load()!=2||counter.tcp.Load()!=1{t.Fatalf("path counts quic=%d tcp=%d",counter.quic.Load(),counter.tcp.Load())}
+ if quicSelected!=2||tcpSelected!=1{t.Fatalf("actual SOCKS path counts quic=%d tcp=%d",quicSelected,tcpSelected)}
  if gets.Load()!=3{t.Fatalf("expected 3 HTTPS GET requests, got %d",gets.Load())}
- t.Logf("ENTITY_AB_TOTAL {\"success\":3,\"quic\":%d,\"tcp\":%d,\"https_requests\":%d,\"udp_dropped\":%d,\"udp_forwarded\":%d}",counter.quic.Load(),counter.tcp.Load(),gets.Load(),gate.dropped.Load(),gate.forwarded.Load())
+ t.Logf("ENTITY_AB_TOTAL {\"success\":3,\"quic\":%d,\"tcp\":%d,\"https_requests\":%d,\"udp_dropped\":%d,\"udp_forwarded\":%d}",quicSelected,tcpSelected,gets.Load(),gate.dropped.Load(),gate.forwarded.Load())
  cancel()
  select{case e:=<-clientDone:if e!=nil{t.Fatal(e)};case <-time.After(2*time.Second):t.Fatal("SOCKS client shutdown")}
 }
