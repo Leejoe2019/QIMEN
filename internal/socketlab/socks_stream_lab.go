@@ -122,7 +122,6 @@ func(l *StreamLab) Close(){l.stopOnce.Do(func(){
 func(l *StreamLab) SOCKSAddr()string{return l.socks.Addr().String()}
 func(l *StreamLab) TransportAddr()string{return l.tcp.Addr().String()}
 func(l *StreamLab) UDPAddr()string{return l.udp.Addr().String()}
-func (l *StreamLab) HandleSOCKSConnection(c net.Conn){l.handleSOCKS(c)}
 func (l *StreamLab) ServeDetached(ctx context.Context)error {
  <-ctx.Done()
  l.Close()
