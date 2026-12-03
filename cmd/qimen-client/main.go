@@ -35,6 +35,7 @@ type config struct {
  UDPCopies int `json:"udp_copies"`
  AsymFallback bool `json:"asym_fallback"`
  QUICFallback bool `json:"quic_fallback"`
+ EntryResume bool `json:"entry_resume"`
  QUICFallbackHoldDown string `json:"quic_fallback_hold_down"`
 }
 
@@ -59,13 +60,16 @@ func loadConfig(path string) (config, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = "127.0.0.1:1080"
 	}
-	if cfg.HTTPListen == "" {
+	if cfg.HTTPListen == "" && !cfg.EntryResume {
 		cfg.HTTPListen = "127.0.0.1:1081"
 	}
 	if cfg.TransportMode=="" {cfg.TransportMode="auto"}
  if cfg.HelloSplit=="" {cfg.HelloSplit="adaptive"}
  if cfg.HelloSplit!="adaptive"&&cfg.HelloSplit!="off"&&cfg.HelloSplit!="split1"&&cfg.HelloSplit!="split5"{return cfg,errors.New("invalid tls_hello_split") }
  if cfg.TransportMode!="auto" && cfg.TransportMode!="tcp" && cfg.TransportMode!="grpc" && cfg.TransportMode!="quic" && cfg.TransportMode!="quic-fallback" {return cfg,errors.New("invalid transport_mode: must be auto, tcp, grpc, quic or quic-fallback")}
+ if cfg.EntryResume && cfg.TransportMode!="quic" {return cfg,errors.New("entry_resume requires transport_mode quic")}
+ if cfg.EntryResume && (cfg.HTTPListen!="" && cfg.HTTPListen!="-") {return cfg,errors.New("entry_resume requires http_listen disabled with -")}
+ if cfg.EntryResume && !strings.HasPrefix(cfg.Listen,"127.0.0.1:"){return cfg,errors.New("entry_resume requires local SOCKS5 loopback bind")}
  if cfg.TransportMode=="quic-fallback" && !cfg.QUICFallback {return cfg,errors.New("quic-fallback requires quic_fallback: true")}
  if cfg.QUICFallbackHoldDown!="" {d,e:=time.ParseDuration(cfg.QUICFallbackHoldDown);if e!=nil||d<=0||d>time.Minute{return cfg,errors.New("invalid quic_fallback_hold_down")}}
  if cfg.Uplink=="" {cfg.Uplink="auto"}
@@ -135,7 +139,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	c := &qimen.Client{Listen: cfg.Listen, HTTPListen: cfg.HTTPListen, Servers: cfg.Servers, Token: cfg.Token, TransportMode:cfg.TransportMode, HelloSplit:cfg.HelloSplit, Uplink:cfg.Uplink, Downlink:cfg.Downlink, UDPCopies:cfg.UDPCopies, AsymFallback:cfg.AsymFallback, QUICFallback:cfg.QUICFallback, TLSConfig: &tls.Config{RootCAs: roots, ServerName: cfg.TLSServerName, MinVersion: tls.VersionTLS13}, ProbeInterval: interval, DialTimeout: timeout}
+	c := &qimen.Client{Listen: cfg.Listen, HTTPListen: cfg.HTTPListen, Servers: cfg.Servers, Token: cfg.Token, TransportMode:cfg.TransportMode, HelloSplit:cfg.HelloSplit, Uplink:cfg.Uplink, Downlink:cfg.Downlink, UDPCopies:cfg.UDPCopies, AsymFallback:cfg.AsymFallback, QUICFallback:cfg.QUICFallback, EntryResume:cfg.EntryResume, TLSConfig: &tls.Config{RootCAs: roots, ServerName: cfg.TLSServerName, MinVersion: tls.VersionTLS13}, ProbeInterval: interval, DialTimeout: timeout}
  if cfg.QUICFallbackHoldDown!="" {c.QUICFallbackHoldDown,_=time.ParseDuration(cfg.QUICFallbackHoldDown)}
 	if *bench!="" {
         if *bench=="grpc" || *bench=="http3" {

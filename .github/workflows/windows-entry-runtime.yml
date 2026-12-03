@@ -1,0 +1,83 @@
+name: Windows native QIMEN entry resume runtime
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-entry-runtime.yml'
+      - 'scripts/entry_resume_e2e.py'
+      - 'internal/**'
+      - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-real-cli:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Record native Windows runner and versions
+        run: |
+          "RUNNER_OS=$env:RUNNER_OS" | Tee-Object -FilePath windows-runtime-metadata.txt
+          "RUNNER_IMAGE=$env:ImageOS $env:ImageVersion" | Tee-Object -Append windows-runtime-metadata.txt
+          "OS_VERSION=$([System.Environment]::OSVersion.VersionString)" | Tee-Object -Append windows-runtime-metadata.txt
+          "GO_VERSION=$(go version)" | Tee-Object -Append windows-runtime-metadata.txt
+          "PYTHON_VERSION=$(python --version)" | Tee-Object -Append windows-runtime-metadata.txt
+          "OPENSSL_VERSION=$(openssl version)" | Tee-Object -Append windows-runtime-metadata.txt
+          "CURL_VERSION=$((curl.exe --version | Select-Object -First 1))" | Tee-Object -Append windows-runtime-metadata.txt
+          Get-Content windows-runtime-metadata.txt
+      - name: Build actual Windows amd64 QIMEN client and server
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go mod tidy
+          go build -o "$env:RUNNER_TEMP\qimen-client-e2e.exe" ./cmd/qimen-client
+          if ($LASTEXITCODE -ne 0) { throw "client build failed" }
+          go build -o "$env:RUNNER_TEMP\qimen-server-e2e.exe" ./cmd/qimen-server
+          if ($LASTEXITCODE -ne 0) { throw "server build failed" }
+          Get-FileHash "$env:RUNNER_TEMP\qimen-client-e2e.exe" -Algorithm SHA256
+          Get-FileHash "$env:RUNNER_TEMP\qimen-server-e2e.exe" -Algorithm SHA256
+      - name: Run real independent Windows processes with local HTTPS and native SOCKS5
+        env:
+          QIMEN_CLIENT_BIN: ${{ runner.temp }}\qimen-client-e2e.exe
+          QIMEN_SERVER_BIN: ${{ runner.temp }}\qimen-server-e2e.exe
+          QIMEN_WINDOWS_SUBSET: '1'
+        run: |
+          $ErrorActionPreference = 'Continue'
+          python -u scripts/entry_resume_e2e.py 2>&1 | Tee-Object -FilePath windows-entry-runtime-raw.log
+          if ($LASTEXITCODE -ne 0) { throw "Windows actual-binary E2E failed with exit code $LASTEXITCODE" }
+          if (-not (Select-String -Path windows-entry-runtime-raw.log -SimpleMatch 'ENTRY_E2E_DONE scenarios=5' -Quiet)) {
+            throw 'No confirmed five-scenario native Windows completion'
+          }
+      - name: Report and clean remaining experiment processes
+        if: always()
+        run: |
+          foreach ($name in @('qimen-client-e2e','qimen-server-e2e')) {
+            $p = Get-Process -Name $name -ErrorAction SilentlyContinue
+            if ($p) {
+              "CLEANUP_STOPPED_PROCESS $name count=$($p.Count)" | Tee-Object -Append windows-runtime-metadata.txt
+              $p | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $left = @(Get-Process -Name qimen-client-e2e,qimen-server-e2e -ErrorAction SilentlyContinue)
+          "CLEANUP_REMAINING_PROCESSES=$($left.Count)" | Tee-Object -Append windows-runtime-metadata.txt
+          if ($left.Count -ne 0) { throw "Windows runner cleanup incomplete" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qimen-native-windows-resume-raw
+          path: |
+            windows-runtime-metadata.txt
+            windows-entry-runtime-raw.log
+          if-no-files-found: warn
+          retention-days: 14

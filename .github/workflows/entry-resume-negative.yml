@@ -1,0 +1,48 @@
+name: Actual entry isolation guard
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-command-entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned modules
+        run: go mod tidy
+      - name: Build actual command programs
+        run: |
+          go build -o /tmp/qimen-entry-server ./cmd/qimen-server
+          go build -o /tmp/qimen-entry-client ./cmd/qimen-client
+      - name: Reject non-loopback and mismatched port configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -run '^TestEntryResumeRejectNonLoopbackAndInvalidPairs$' -count=1 -v ./internal/qimen | tee entry-guard-raw.log
+          python3 - <<'PY'
+          import json, tempfile, subprocess
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as tmp:
+            cfg=Path(tmp)/"invalid.json"
+            cfg.write_text(json.dumps({
+              "listen":"0.0.0.0:19443","udp_listen":"0.0.0.0:19443",
+              "entry_resume":True,"token":"CI-ONLY-TOKEN",
+              "tls_certificate_pem":"invalid","tls_private_key_pem":"invalid"
+            }))
+            run=subprocess.run(["/tmp/qimen-entry-server","--config",str(cfg)],capture_output=True,text=True,timeout=5)
+            assert run.returncode!=0
+            assert "loopback" in run.stderr.lower(),run.stderr[-400:]
+            print('ENTRY_ISOLATION_JSON {"actual_server_binary":true,"nonloopback_rejected":true}')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: real-entry-isolation-raw
+          path: entry-guard-raw.log
+          if-no-files-found: error
+          retention-days: 14

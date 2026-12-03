@@ -20,6 +20,12 @@ type Server struct {
 	UDPListen    string
  QUICUDPOnly bool
  QUICDual bool
+ // EntryResume is an isolated loopback-only mode, disabled by default.
+ EntryResume bool
+ EntryUDPBlackhole bool
+ EntryFaultDirection string
+ EntryFaultAfter uint64
+ EntryFailBackup bool
 	TLSConfig    *tls.Config
 	Token        string
 	DialTimeout  time.Duration
@@ -45,6 +51,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.Listen == "" {
 		s.Listen = ":8443"
 	}
+ if s.EntryResume {return s.serveEntryResume(ctx)}
  if s.QUICUDPOnly && s.QUICDual{return errors.New("QUIC UDP-only and dual modes cannot both be enabled")}
  if s.QUICUDPOnly { return s.serveQUICOnly(ctx) }
  if s.QUICDual {return s.serveQUICDual(ctx)}
