@@ -14,6 +14,13 @@ import (
 
 const quicOnlyALPN = "qimen-quic-udp-only-v1"
 
+// quicPostHandshakeError denotes failure AFTER the server's TLS certificate
+// has been verified and a QUIC connection exists. Fail closed instead of
+// silently switching protocols after an application-level rejection.
+type quicPostHandshakeError struct { cause error }
+func (e *quicPostHandshakeError) Error() string { return "QUIC TLS session established but tunnel setup failed: "+e.cause.Error() }
+func (e *quicPostHandshakeError) Unwrap() error { return e.cause }
+
 // serveQUICOnly is opt-in. It owns a UDP listener and never binds TCP.
 func (s *Server) serveQUICOnly(ctx context.Context) error {
  if s.UDPListen == "" || s.UDPListen == "-" {
@@ -86,14 +93,14 @@ func (c *Client) dialQUICOnly(ctx context.Context, server, target string) (net.C
  success := false
  defer func(){if !success { _ = q.CloseWithError(1,"dial failed") }}()
  stream, err := q.OpenStreamSync(ctx)
- if err != nil { return nil, err }
+ if err != nil { return nil, &quicPostHandshakeError{cause:err} }
  timeout := c.DialTimeout
  if timeout <= 0 { timeout = 10*time.Second }
  _ = stream.SetDeadline(time.Now().Add(timeout))
- if err := WriteMessage(stream, Message{Type:"connect",Target:target,Token:c.Token}); err != nil { return nil,err }
+ if err := WriteMessage(stream, Message{Type:"connect",Target:target,Token:c.Token}); err != nil { return nil,&quicPostHandshakeError{cause:err} }
  reply, err := ReadMessage(stream)
- if err != nil { return nil,err }
- if !reply.OK { return nil, fmt.Errorf("QUIC relay rejected: %s",reply.Error) }
+ if err != nil { return nil,&quicPostHandshakeError{cause:err} }
+ if !reply.OK { return nil,&quicPostHandshakeError{cause:fmt.Errorf("QUIC relay rejected: %s",reply.Error)} }
  _ = stream.SetDeadline(time.Time{})
  success = true
  return &quicOnlyStream{Stream:stream, connection:q},nil
