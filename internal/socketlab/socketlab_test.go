@@ -67,6 +67,7 @@ func sendChunk(ctx context.Context,path Link,token [16]byte,frames []Frame)(int,
   n,e:=SendFrame(c,f);sent+=n
   if e!=nil{return sent,e}
  }
+ if e:=FinishSession(c);e!=nil{return sent,e}
  return sent,nil
 }
 func waitFor(r *Receiver,want int,timeout time.Duration)bool{
