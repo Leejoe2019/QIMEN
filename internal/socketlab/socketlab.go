@@ -149,6 +149,7 @@ func NewLoopbackLinks(ctx context.Context,cfg Config,receive func(Frame)) ([]Lin
    var size [2]byte
    if _,e:=io.ReadFull(c,size[:]);e!=nil{return}
    n:=int(binary.BigEndian.Uint16(size[:]))
+   if n==0{_,_=c.Write([]byte{1});return}
    if n<26||n>26+FrameBytes{return}
    raw:=make([]byte,n)
    if _,e:=io.ReadFull(c,raw);e!=nil{return}
@@ -184,6 +185,17 @@ func NewLoopbackLinks(ctx context.Context,cfg Config,receive func(Frame)) ([]Lin
 }
 type ownedQUIC struct {quic.Stream;connection quic.Connection}
 func (o *ownedQUIC) Close()error{_ =o.Stream.Close();return o.connection.CloseWithError(0,"")}
+// FinishSession confirms all preceding frames were admitted by the peer's
+// TLS/QUIC stream handler before the sender closes its transport.
+func FinishSession(c io.ReadWriter)(error){
+ var marker [2]byte
+ // The zero-length frame is a protocol-level flush/ACK request.
+ if _,err:=c.Write(marker[:]);err!=nil{return err}
+ var ack [1]byte
+ if _,err:=io.ReadFull(c,ack[:]);err!=nil{return err}
+ if ack[0]!=1{return errors.New("receiver did not acknowledge stream")}
+ return nil
+}
 func SendFrame(w io.Writer,f Frame)(int,error){
  b,e:=Encode(f);if e!=nil{return 0,e}
  if len(b)>65535{return 0,errTooLarge}
