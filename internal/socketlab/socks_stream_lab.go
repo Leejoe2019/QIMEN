@@ -88,6 +88,7 @@ type StreamLab struct{
  targetDials,socksAccepts atomic.Int64
  duplicateBytes atomic.Uint64
  failTCP atomic.Bool
+ disableTCPOnFault bool
  remoteAddr string
  allowTCPStart bool
  stopOnce sync.Once
@@ -128,6 +129,7 @@ func (l *StreamLab) ServeDetached(ctx context.Context)error {
  return nil
 }
 func(l *StreamLab) StopTCP(){l.failTCP.Store(true)}
+func(l *StreamLab) SetFailTCPOnFault(enabled bool){l.mu.Lock();l.disableTCPOnFault=enabled;l.mu.Unlock()}
 func(l *StreamLab) SetFaults(f ...StreamFault){l.mu.Lock();l.faults=append([]StreamFault(nil),f...);l.mu.Unlock()}
 func(l *StreamLab) log(e StreamEvent){
  l.mu.Lock();l.events=append(l.events,e);emit:=l.emit;l.mu.Unlock()
@@ -152,7 +154,11 @@ func(l *StreamLab) Snapshot()StreamResult{
 func(l *StreamLab) inject(path,dir string,n uint64)bool{
  l.mu.Lock();defer l.mu.Unlock()
  for i:=range l.faults{f:=&l.faults[i]
-  if !f.Once&&f.OnPath==path&&f.Direction==dir&&n>=f.At{f.Once=true;l.faultCount++;return true}
+  if !f.Once&&f.OnPath==path&&f.Direction==dir&&n>=f.At{
+   f.Once=true;l.faultCount++
+   if l.disableTCPOnFault&&l.tcp!=nil{_ =l.tcp.Close()}
+   return true
+  }
  }
  return false
 }
