@@ -107,7 +107,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		if c.EntryResume { go c.handleSOCKSResume(conn) } else { go c.handleSOCKS(conn) }
+		if c.EntryResume { c.logger().Printf("ENTRY_SOCKS_ACCEPT"); go c.handleSOCKSResume(conn) } else { go c.handleSOCKS(conn) }
 	}
 }
 
