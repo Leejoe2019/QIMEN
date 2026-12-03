@@ -23,6 +23,7 @@ type config struct {
 	UDPListen         string `json:"udp_listen"`
  QUICUDPOnly bool `json:"quic_udp_only"`
  QUICDual bool `json:"quic_dual"`
+ EntryResume bool `json:"entry_resume"`
 	Token             string `json:"token"`
 	TLSCertificatePEM string `json:"tls_certificate_pem"`
 	TLSPrivateKeyPEM  string `json:"tls_private_key_pem"`
@@ -57,6 +58,9 @@ func loadConfig(path string) (config, error) {
 	if c.UDPListen == "" {
 		c.UDPListen = "-"
 	}
+ if c.EntryResume && (c.QUICDual||c.QUICUDPOnly||c.UDPListen=="-") {return c,fmt.Errorf("entry_resume requires udp_listen and excludes other QUIC modes")}
+ if c.EntryResume && c.Listen!="127.0.0.1:43" && c.Listen!="127.0.0.1:0" {return c,fmt.Errorf("entry_resume restricted to loopback TCP for CI")}
+ if c.EntryResume && !strings.HasPrefix(c.UDPListen,"127.0.0.1:"){return c,fmt.Errorf("entry_resume restricted to loopback UDP for CI")}
  if c.QUICDual && c.QUICUDPOnly {return c,fmt.Errorf("quic_dual and quic_udp_only are mutually exclusive")}
  if c.QUICDual && c.UDPListen=="-" {return c,fmt.Errorf("quic_dual requires udp_listen")}
 	if c.UDPListen != "-" {
@@ -110,7 +114,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, QUICUDPOnly: c.QUICUDPOnly, QUICDual: c.QUICDual, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
+	s := &qimen.Server{Listen: c.Listen, UDPListen: c.UDPListen, QUICUDPOnly: c.QUICUDPOnly, QUICDual: c.QUICDual, EntryResume:c.EntryResume, Token: c.Token, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}, DialTimeout: timeout}
 	if err := s.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
