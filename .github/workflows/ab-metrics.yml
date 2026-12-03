@@ -13,6 +13,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Resolve pinned dependencies
+        run: go mod tidy
       - name: Export fixed-seed simulation metrics
         shell: bash
         run: |
