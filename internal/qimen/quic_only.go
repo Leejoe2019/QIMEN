@@ -24,9 +24,13 @@ func (s *Server) serveQUICOnly(ctx context.Context) error {
  config.NextProtos = []string{quicOnlyALPN}
  listener, err := quic.ListenAddr(s.UDPListen, config, asymQUICSettings())
  if err != nil { return fmt.Errorf("QUIC-only UDP listen: %w", err) }
+ return s.serveQUICListener(ctx,listener)
+}
+
+func (s *Server) serveQUICListener(ctx context.Context,listener *quic.Listener)error{
  defer listener.Close()
  go func() { <-ctx.Done(); _ = listener.Close() }()
- s.logger().Printf("QIMEN experimental QUIC-only relay on UDP %s", listener.Addr())
+ s.logger().Printf("QIMEN experimental QUIC relay on UDP %s", listener.Addr())
  for {
   conn, err := listener.Accept(ctx)
   if err != nil {
