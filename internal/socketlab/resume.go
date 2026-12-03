@@ -4,6 +4,7 @@ import (
  "context"
  "crypto/hmac"
  "crypto/sha256"
+ "crypto/x509"
  "crypto/tls"
  "encoding/binary"
  "errors"
@@ -206,6 +207,13 @@ func sendFrame(w io.Writer,seq uint32,p []byte)(int,error){
  b:=make([]byte,7+len(p));b[0]=2;binary.BigEndian.PutUint32(b[1:5],seq);binary.BigEndian.PutUint16(b[5:7],uint16(len(p)));copy(b[7:],p)
  n,e:=w.Write(b);if e==nil&&n!=len(b){e=io.ErrShortWrite};return n,e
 }
+func resumeCertificateError(err error)bool{
+ var verify *tls.CertificateVerificationError
+ var unknown x509.UnknownAuthorityError
+ var invalid x509.CertificateInvalidError
+ var hostname x509.HostnameError
+ return errors.As(err,&verify)||errors.As(err,&unknown)||errors.As(err,&invalid)||errors.As(err,&hostname)
+}
 func (l *ResumeLab) Run(ctx context.Context,id [16]byte,payload []byte,token [16]byte,retries int,timeout time.Duration)(ResumeMetrics,error){
  start:=time.Now();m:=ResumeMetrics{}
  if id==([16]byte{})||len(payload)==0||len(payload)>MaxPayloadBytes||retries<0||retries>maxResumeRetries||timeout<=0{return m,ErrResumeSecurity}
@@ -217,6 +225,7 @@ func (l *ResumeLab) Run(ctx context.Context,id [16]byte,payload []byte,token [16
   m.Retries=attempt;path:="quic";if attempt>0{path="tcp"}
   dialCtx,cancel:=context.WithTimeout(ctx,timeout*3);c,e:=l.dial(dialCtx,path);cancel()
   if e!=nil{
+   if resumeCertificateError(e)||errors.Is(e,ErrResumeSecurity){return m,errors.Join(ErrResumeSecurity,e)}
    if attempt==retries{return m,errors.Join(ErrResumeExhausted,e)}
    if recoveryStart.IsZero(){recoveryStart=time.Now()};continue
   }
@@ -227,6 +236,11 @@ func (l *ResumeLab) Run(ctx context.Context,id [16]byte,payload []byte,token [16
     confirmed=off
     for seq:=off;seq<total;seq++{
      begin:=int(seq)*FrameBytes;end:=begin+FrameBytes;if end>len(payload){end=len(payload)}
+     // Bound total application frame writes across all reconnect attempts,
+     // not only each individual socket. The cap is twice the logical stream.
+     if m.SentBytes+7+(end-begin)>2*(len(payload)+int(total)*7){
+      e=ErrBudgetExceeded;break
+     }
      n,writeErr:=sendFrame(c,seq,payload[begin:end]);m.SentBytes+=n
      if seq+1>sent{sent=seq+1}
      if writeErr!=nil{e=writeErr;break}
@@ -251,7 +265,7 @@ func (l *ResumeLab) Run(ctx context.Context,id [16]byte,payload []byte,token [16
    }
   }
   _=c.Close()
-  if errors.Is(e,ErrResumeSecurity)||errors.Is(e,ErrResumeExpired){return m,e}
+  if errors.Is(e,ErrResumeSecurity)||errors.Is(e,ErrResumeExpired)||errors.Is(e,ErrBudgetExceeded){return m,e}
   if attempt==0&&sent==0{return m,errors.Join(ErrResumeSecurity,e)}
   if recoveryStart.IsZero(){recoveryStart=time.Now()}
  }
