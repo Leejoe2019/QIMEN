@@ -112,6 +112,14 @@ func(l *StreamLab) Close(){l.stopOnce.Do(func(){
  l.sessions=map[[16]byte]*streamSession{}
 })}
 func(l *StreamLab) SOCKSAddr()string{return l.socks.Addr().String()}
+func(l *StreamLab) TransportAddr()string{return l.tcp.Addr().String()}
+func(l *StreamLab) UDPAddr()string{return l.udp.Addr().String()}
+func (l *StreamLab) HandleSOCKSConnection(c net.Conn){l.handleSOCKS(c)}
+func (l *StreamLab) ServeDetached(ctx context.Context)error {
+ <-ctx.Done()
+ l.Close()
+ return nil
+}
 func(l *StreamLab) StopTCP(){l.failTCP.Store(true)}
 func(l *StreamLab) SetFaults(f ...StreamFault){l.mu.Lock();l.faults=append([]StreamFault(nil),f...);l.mu.Unlock()}
 func(l *StreamLab) log(e StreamEvent){l.mu.Lock();l.events=append(l.events,e);l.mu.Unlock()}
