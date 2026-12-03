@@ -29,8 +29,12 @@ func(s *Server) serveEntryResume(ctx context.Context)error{
  udpIP,udpPort,e:=net.SplitHostPort(s.UDPListen)
  if e!=nil||udpIP!="127.0.0.1"||udpPort!=tcpPort{return errors.New("entry_resume requires matched loopback TCP/UDP port")}
  key,e:=entryResumeToken(s.Token);if e!=nil{return e}
- lab,e:=socketlab.NewDetachedServer(ctx,s.TLSConfig,key,s.Listen,s.UDPListen,2*time.Second)
+ lab,e:=socketlab.NewDetachedServer(ctx,s.TLSConfig,key,s.Listen,s.UDPListen,2*time.Second,s.EntryUDPBlackhole)
  if e!=nil{return fmt.Errorf("entry_resume server startup: %w",e)}
+ if s.EntryFaultDirection!=""{
+  lab.SetFaults(socketlab.StreamFault{Direction:s.EntryFaultDirection,At:s.EntryFaultAfter,OnPath:"quic"})
+  lab.SetFailTCPOnFault(s.EntryFailBackup)
+ }
  defer lab.Close()
  s.logger().Printf("ENTRY_MODE server started TLS/TCP=%s QUIC/UDP=%s",s.Listen,s.UDPListen)
  return lab.ServeUntilDone()
