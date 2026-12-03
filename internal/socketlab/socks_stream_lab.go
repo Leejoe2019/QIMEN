@@ -11,6 +11,7 @@ import (
  "crypto/rand"
  "crypto/sha256"
  "crypto/tls"
+ "crypto/x509"
  "encoding/binary"
  "errors"
  "fmt"
@@ -86,6 +87,8 @@ type StreamLab struct{
  targetDials,socksAccepts atomic.Int64
  duplicateBytes atomic.Uint64
  failTCP atomic.Bool
+ remoteAddr string
+ allowTCPStart bool
  stopOnce sync.Once
 }
 func NewStreamLab(parent context.Context,cert *tls.Config,token [16]byte,ttl time.Duration)(*StreamLab,error){
@@ -106,7 +109,10 @@ func NewStreamLab(parent context.Context,cert *tls.Config,token [16]byte,ttl tim
  return l,nil
 }
 func(l *StreamLab) Close(){l.stopOnce.Do(func(){
- l.cancel();_ =l.socks.Close();_ =l.tcp.Close();_ =l.udp.Close()
+ l.cancel()
+ if l.socks!=nil{_ =l.socks.Close()}
+ if l.tcp!=nil{_ =l.tcp.Close()}
+ if l.udp!=nil{_ =l.udp.Close()}
  l.mu.Lock();defer l.mu.Unlock()
  for _,s:=range l.sessions{s.mu.Lock();s.closed=true;_ =s.target.Close();s.mu.Unlock()}
  l.sessions=map[[16]byte]*streamSession{}
@@ -168,7 +174,7 @@ func(l *StreamLab) session(id [16]byte,target string,p [32]byte,path string)(*st
   if !valid{return nil,ErrStreamAuth}
   return s,nil
  }
- if path!="quic"||len(l.sessions)>=maxStreamSessions{return nil,ErrStreamExpired}
+ if path!="quic" && !(path=="tcp"&&l.allowTCPStart)||len(l.sessions)>=maxStreamSessions{return nil,ErrStreamExpired}
  host,_,err:=net.SplitHostPort(target);if err!=nil||host!="127.0.0.1"&&host!="localhost"&&host!="::1"{return nil,ErrStreamAuth}
  c,e:=(&net.Dialer{Timeout:500*time.Millisecond}).DialContext(l.ctx,"tcp",target);if e!=nil{return nil,e}
  l.targetDials.Add(1)
@@ -301,6 +307,11 @@ func (l *StreamLab) handleSOCKS(local net.Conn){
  target:=net.JoinHostPort(host,fmt.Sprint(binary.BigEndian.Uint16(port[:])))
  var id [16]byte;if _,e:=rand.Read(id[:]);e!=nil{return}
  hop,e:=l.connectHop(l.ctx,"quic",id,target)
+ if errors.Is(e,ErrStreamPath){
+  // No application bytes were admitted to SOCKS yet. An authenticated,
+  // certificate-verified TCP initialization is safe on network QUIC failure.
+  hop,e=l.connectHop(l.ctx,"tcp",id,target)
+ }
  if e!=nil{return}
  if e:=writeFull(local,[]byte{5,0,0,1,127,0,0,1,0,0});e!=nil{hop.Close();return}
  _=local.SetDeadline(time.Time{})
@@ -311,12 +322,25 @@ func(l *StreamLab) dial(ctx context.Context,path string)(io.ReadWriteCloser,erro
  if cfg.InsecureSkipVerify||cfg.RootCAs==nil{return nil,ErrStreamAuth}
  if path=="quic"{
   cfg.NextProtos=[]string{streamALPN}
-  q,e:=quic.DialAddr(ctx,l.udp.Addr().String(),cfg,nil);if e!=nil{return nil,e}
+  addr:=l.remoteAddr
+  if addr==""{addr=l.udp.Addr().String()}
+  q,e:=quic.DialAddr(ctx,addr,cfg,nil)
+  if e!=nil{
+   var cert *tls.CertificateVerificationError
+   var unknown x509.UnknownAuthorityError
+   var hostname x509.HostnameError
+   var invalid x509.CertificateInvalidError
+   if errors.As(e,&cert)||errors.As(e,&unknown)||errors.As(e,&hostname)||errors.As(e,&invalid){return nil,fmt.Errorf("%w: %v",ErrStreamAuth,e)}
+   return nil,fmt.Errorf("%w: %v",ErrStreamPath,e)
+  }
   s,e:=q.OpenStreamSync(ctx);if e!=nil{_ =q.CloseWithError(0,"");return nil,e}
   return &ownedQUIC{Stream:s,connection:q},nil
  }
  if l.failTCP.Load(){return nil,ErrStreamPath}
- d:=tls.Dialer{Config:cfg};return d.DialContext(ctx,"tcp",l.tcp.Addr().String())
+ d:=tls.Dialer{Config:cfg}
+ addr:=l.remoteAddr
+ if addr==""{addr=l.tcp.Addr().String()}
+ return d.DialContext(ctx,"tcp",addr)
 }
 type streamHop struct{conn io.ReadWriteCloser;up,down uint64}
 func(h *streamHop) Close(){if h!=nil&&h.conn!=nil{_ =h.conn.Close()}}
