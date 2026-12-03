@@ -2,28 +2,52 @@ package qimen
 
 import (
  "context"
+ "crypto/sha256"
  "errors"
  "fmt"
+ "log"
  "net"
  "strings"
  "time"
+
+ "github.com/Leejoe2019/QIMEN/internal/socketlab"
 )
 
-// EntryResume is a default-off, loopback-confined test gate.
-func (s *Server) serveEntryResume(ctx context.Context)error{
- if s.UDPListen=="-"||s.UDPListen==""{return errors.New("entry resume requires UDP listener")}
- if !strings.HasPrefix(s.Listen,"127.0.0.1:")||!strings.HasPrefix(s.UDPListen,"127.0.0.1:"){return errors.New("entry resume is restricted to 127.0.0.1")}
- tcpHost,tcpPort,e:=net.SplitHostPort(s.Listen);if e!=nil||tcpHost!="127.0.0.1"{return errors.New("invalid loopback TCP listener")}
- udpHost,udpPort,e:=net.SplitHostPort(s.UDPListen);if e!=nil||udpHost!="127.0.0.1"||udpPort!=tcpPort{return errors.New("entry resume requires matched TCP/UDP ports")}
- // Stop here rather than falsely exposing the old fixture as a production
- // service: its constructor takes ownership of both sockets and of SOCKS,
- // and binds random ephemeral ports. The entry integration needs explicit
- // listener injection and separate remote client/server roles.
- return fmt.Errorf("entry_resume server listener injection unavailable: TCP/UDP %s, require split socketlab roles",tcpPort)
+func entryResumeToken(token string)([16]byte,error){
+ var out [16]byte
+ if len(token)<12||len(token)>128{return out,errors.New("entry resume token must be 12..128 bytes")}
+ digest:=sha256.Sum256([]byte(token));copy(out[:],digest[:16])
+ return out,nil
 }
-func (c *Client) handleSOCKSResume(conn net.Conn){
- defer conn.Close()
- // Fail closed until a separately running server can be dialed; do not
- // silently switch to legacy QIMEN and replay application traffic.
- _=conn.SetDeadline(time.Now().Add(250*time.Millisecond))
+
+// A distinct opt-in application protocol is used only on loopback and never
+// mixed with production QIMEN transport selectors.
+func(s *Server) serveEntryResume(ctx context.Context)error{
+ if s.UDPListen==""||s.UDPListen=="-"{return errors.New("entry_resume requires udp_listen")}
+ tcpIP,tcpPort,e:=net.SplitHostPort(s.Listen)
+ if e!=nil||tcpIP!="127.0.0.1"{return errors.New("entry_resume requires 127.0.0.1 TCP listener")}
+ udpIP,udpPort,e:=net.SplitHostPort(s.UDPListen)
+ if e!=nil||udpIP!="127.0.0.1"||udpPort!=tcpPort{return errors.New("entry_resume requires matched loopback TCP/UDP port")}
+ key,e:=entryResumeToken(s.Token);if e!=nil{return e}
+ lab,e:=socketlab.NewDetachedServer(ctx,s.TLSConfig,key,s.Listen,s.UDPListen,2*time.Second)
+ if e!=nil{return fmt.Errorf("entry_resume server startup: %w",e)}
+ defer lab.Close()
+ s.logger().Printf("ENTRY_MODE server started TLS/TCP=%s QUIC/UDP=%s",s.Listen,s.UDPListen)
+ return lab.ServeUntilDone()
+}
+
+func(c *Client) startEntryResume(ctx context.Context)error{
+ if len(c.Servers)!=1{return errors.New("entry_resume requires one server")}
+ if !strings.HasPrefix(c.Listen,"127.0.0.1:"){return errors.New("entry_resume SOCKS5 must bind loopback")}
+ host,_,e:=net.SplitHostPort(c.Servers[0]);if e!=nil||host!="127.0.0.1"{return errors.New("entry_resume relay must be loopback")}
+ key,e:=entryResumeToken(c.Token);if e!=nil{return e}
+ lab,e:=socketlab.NewDetachedClient(ctx,c.TLSConfig,key,c.Servers[0]);if e!=nil{return e}
+ lab.SetEventSink(func(v socketlab.StreamEvent){c.logger().Printf("ENTRY_PATH_JSON path=%s dir=%s ack=%d sent=%d retry=%d event=%s",v.Path,v.Direction,v.Ack,v.Sent,v.Retry,v.Name)})
+ c.entryResumeLab=lab
+ c.logger().Printf("ENTRY_MODE client started remote=%s",c.Servers[0])
+ return nil
+}
+func(c *Client) handleSOCKSResume(conn net.Conn){
+ if c.entryResumeLab==nil{_ =conn.Close();log.Print("ENTRY_MODE no authenticated client session");return}
+ c.entryResumeLab.HandleSOCKSConnection(conn)
 }
