@@ -3,6 +3,7 @@ package qimen
 import (
 	"context"
 	grpcgo "google.golang.org/grpc"
+ "github.com/Leejoe2019/QIMEN/internal/socketlab"
 	"crypto/tls"
  "crypto/x509"
 	"encoding/binary"
@@ -35,6 +36,7 @@ type Client struct {
  QUICFallback bool
  // EntryResume enables the isolated loopback-only resumable SOCKS5 data path.
  EntryResume bool
+ entryResumeLab *socketlab.StreamLab
  QUICFallbackHoldDown time.Duration
  fallbackMu sync.Mutex
  fallbackUntil map[string]time.Time
@@ -73,7 +75,11 @@ func (c *Client) Run(ctx context.Context) error {
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = 5 * time.Second
 	}
-	c.mu.Lock()
+	if c.EntryResume{
+  if err:=c.startEntryResume(ctx);err!=nil{return err}
+  defer c.entryResumeLab.Close()
+ }
+ c.mu.Lock()
 	c.stats = make(map[string]PathStat)
 	c.mu.Unlock()
 	if c.TransportMode!="quic" && c.TransportMode!="quic-fallback" { c.checkPaths(ctx) }
