@@ -1,0 +1,28 @@
+name: Entity fallback regression raw log
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  entity-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve pinned dependencies
+        run: go mod tidy
+      - name: Real loopback SOCKS5 QUIC TCP fallback recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -run TestEntityFallbackRecoverySOCKS5HTTPS -count=1 -v -timeout=75s ./internal/qimen | tee entity-fallback-raw.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qimen-entity-fallback-raw
+          path: entity-fallback-raw.log
+          if-no-files-found: error
+          retention-days: 14
