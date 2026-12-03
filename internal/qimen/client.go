@@ -69,7 +69,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.mu.Lock()
 	c.stats = make(map[string]PathStat)
 	c.mu.Unlock()
-	c.checkPaths(ctx)
+	if c.TransportMode!="quic" { c.checkPaths(ctx) }
 	go func(){<-ctx.Done();c.closeGRPCConns()}()
 	ln, err := net.Listen("tcp", c.Listen)
 	if err != nil {
@@ -77,7 +77,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	defer ln.Close()
 	go func() { <-ctx.Done(); ln.Close() }()
-	go c.probeLoop(ctx)
+	if c.TransportMode!="quic" { go c.probeLoop(ctx) }
 	if c.HTTPListen != "" {
 		go func() {
 			if err := c.serveHTTP(ctx); err != nil && ctx.Err() == nil {
