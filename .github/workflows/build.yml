@@ -6,9 +6,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: write
 concurrency:
-  group: qimen-android-ci-${{ github.ref }}
+  group: qimen-android-ci-${{ github.head_ref || github.ref }}
   cancel-in-progress: false
 jobs:
   linux:
@@ -49,11 +48,6 @@ jobs:
         with:
           gradle-version: '8.10.2'
       - run: sdkmanager "platforms;android-35" "ndk;27.2.12479018"
-      - name: Reuse stable internal debug signing key
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: qimen-android-debug-keystore-v1
       - run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: |
           go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261202152028-1141fba19917
