@@ -56,7 +56,19 @@ jobs:
           gomobile init
           mkdir -p android/app/libs
           gomobile bind -javapkg=org.qimen.bindings -target=android/arm64 -androidapi=26 -o android/app/libs/qimen.aar ./mobile
+      - name: Test VPN state and private journal
+        run: |
+          mkdir -p /tmp/qimen-state-test
+          javac -d /tmp/qimen-state-test android/app/src/main/java/org/qimen/mobile/{VpnState,LogBook}.java android/tests/StateSmoke.java
+          java -cp /tmp/qimen-state-test org.qimen.mobile.StateSmoke
       - run: gradle -p android :app:assembleDebug
+      - name: Verify original Android package and version
+        run: |
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          test -n "$aapt"
+          "$aapt" dump badging android/app/build/outputs/apk/debug/app-debug.apk > /tmp/qimen-badging.txt
+          grep -F "package: name='org.qimen.mobile' versionCode='2' versionName='0.2-diagnostics'" /tmp/qimen-badging.txt
+          grep -F "arm64-v8a" /tmp/qimen-badging.txt
       - run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/qimen-arm64-v8a.apk
