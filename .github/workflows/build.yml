@@ -47,8 +47,9 @@ jobs:
       - run: sdkmanager "platforms;android-35" "ndk;27.2.12479018"
       - run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: |
-          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260312152759-81488f6aeb60
-          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260312152759-81488f6aeb60
+          go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261202152028-1141fba19917
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261202152028-1141fba19917
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261202152028-1141fba19917
           gomobile init
           mkdir -p android/app/libs
           gomobile bind -target=android/arm64 -androidapi=26 -o android/app/libs/qimen.aar ./mobile
