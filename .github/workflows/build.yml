@@ -36,20 +36,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - run: sdkmanager "platforms;android-35" "ndk;27.2.12479018"
+      - run: |
+          sdkmanager --version
+          sdkmanager "platforms;android-35" "ndk;27.2.12479018"
       - run: |
           go get golang.org/x/mobile@v0.0.0-20260312152759-81488f6aeb60
           go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260312152759-81488f6aeb60
           go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260312152759-81488f6aeb60
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           gomobile init
           mkdir -p android/app/libs
           gomobile bind -target=android/arm64 -androidapi=26 -o android/app/libs/qimen.aar ./mobile
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
       - run: gradle -p android :app:assembleDebug
       - run: |
           mkdir -p dist
