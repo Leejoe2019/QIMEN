@@ -1,106 +1,26 @@
-# QIMEN · 奇门
+# QIMEN — HY2 Android mirror rewrite (draft)
 
-**Adaptive, self-evolving network transport (early MVP).**
+This branch replaces the old multi-protocol source tree; main and older PRs remain untouched.
+User requirement: NekoRay-inspired Android arm64 app with three draggable node areas, HY2-only inter-node transport, fixed client-selected egress, redundant upload and one downstream copy. Linux one binary, default config.json, single UDP listener, optional configured port range redirect.
 
-QIMEN experiments with authenticated, two-ended network path discovery and proxying. The MVP supports SOCKS5 and local HTTP CONNECT/forward proxying, **two real encrypted TCP user-data transports** (raw TLS 1.3 and full-duplex gRPC over HTTP/2), selection by periodic transport RTT with fallback, optional TLS ClientHello TCP-write segmentation on the raw-TLS path, authenticated UDP probes, and separate QUIC/HTTP3 and HMAC-UDP experiments.
+## Draft implementation
+- Android: native node editor, drag cards between My nodes, Relay nodes, and one Exit node; persistent private app preferences; VPN permission; local SOCKS5 and TUN adapter (tun2socks, not an additional selected remote transport).
+- Upstream Hysteria core and UDP hopping package, pinned v2.13.0. Certificate verification remains enabled; optional CA PEM for private CA.
+- Each server uses the same binary. A relay has an explicit peer allowlist with credentials and addresses. Client selects an exit by its ID; server recognizes its own ID as exit. Only one hop relay -> exit; no mesh flooding. Direct exit also participates.
+- One logical random session ID, framed upload sequence, bounded per-path queues, first accepted copy and ordered delivery; target TCP dial once per session ID. Downstream chosen from first attached path, not replicated.
+- DNS UDP to IPv4 resolver translated to DNS/TCP; all other UDP unsupported. No direct fallback to Internet from client. IPv6 TCP is captured, but requires device testing.
+- Linux optional IPv4 iptables REDIRECT for configured hop range; requires root/CAP_NET_ADMIN, compatible iptables and no conflicting rules. Empty hop disables rule installation. Does not change filter rules. Removes its own rule on normal SIGTERM/SIGINT. A killed process can leave a stale rule.
+- Preview constraints: no seamless downstream failover, no retransmission across dead paths, no ACK/replay buffer or FEC; TCP streams are mirrored at application frame level (not literal QUIC datagram replication). Session map retains tombstones and currently has a total 512-session limit per process, requiring a lifecycle/expiry design before real use. No stable APK signing key, no Android device test, no throughput or security audit. Do not deploy as production.
+- Trusted-node model: peer configuration must be consistent on every relay for the selected exit. Auth is required and cert validation enabled; private destinations blocked by default. Secrets stay in local configuration, never commit real values. All configured relays are trusted to handle the proxied stream.
 
-> **Current limitation:** UDP is **probe-only**, not a user-data path. An authenticated asymmetric **probe** is implemented, but reliable UDP-up/TCP-down payload transport, protocol mutation/evolution, traffic scheduling, and NAT-aware traversal are **not implemented**. SOCKS5 CONNECT, HTTP forward proxy, and HTTP CONNECT relay user traffic using raw TLS/TCP or genuine HTTP/2 gRPC/TLS/TCP. UDP and HTTP/3 are probe/benchmark only.
+## Configuration
+Copy config.example.json to config.json locally and replace placeholders with actual PEM strings and generated secrets. On every relay include the chosen exit in peers: {"id":"node-d","host":"exit.example","port":8443,"hop":"","auth":"<exit auth>","sni":"exit.example","ca":""}. Every exit/relay may use the same binary. Set hop to an IPv4 UDP range only when you own the server and have checked conflicts. Client card hop is the corresponding range. The app supports one selected exit and up to 16 relays. Never commit config.json.
 
-## Builds
+## CI
+GitHub Actions builds a Linux amd64 binary and an Android arm64-v8a debug APK separately. Artifacts and SHA256 are published only when jobs succeed. Tests currently cover frame encoding, first arrival duplicate elimination and bounded reorder window. No claim of end-to-end success until network tests and Android installation complete.
 
-The [Build and test workflow](.github/workflows/build.yml) runs race-enabled integration tests and cross-compiles both `qimen-server` and `qimen-client` for Linux (amd64/arm64), Windows (amd64), and macOS (amd64/arm64). Download binaries from the GitHub Actions run's **Artifacts** section. Build locally with Go 1.23+:
-
-```bash
-go test ./...
-go build -o qimen-server ./cmd/qimen-server
-go build -o qimen-client ./cmd/qimen-client
-```
-
-## Quick start (single config file, no runtime environment variables)
-
-Both endpoints use `--config` and read secrets directly from one JSON file. **The old `QIMEN_TOKEN` environment-variable and `--tls-cert`/`--tls-key` CLI startup options have been removed.**
-
-On the server, install one binary at `/usr/local/bin/qimen-server`, one service unit at `/etc/systemd/system/qimen.service`, and one JSON configuration at `/etc/qimen.json` (restrict access if desired). A shortened example:
-
-```json
-{
-  "listen": ":43",
-  "udp_listen": "YOUR_SERVER_HOST:43",
-  "token": "REPLACE_WITH_PRIVATE_SHARED_TOKEN",
-  "tls_certificate_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-  "tls_private_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
-  "dial_timeout": "12s"
-}
-```
-
-Use actual PEM content escaped as JSON strings. TCP and UDP use **the same numeric port**. They remain separate transport sockets. To strictly use only one TCP listener, set `"udp_listen": "-"`; this disables UDP probes.
-
-On the client, install `qimen-client` and a single private JSON config (for example `/etc/qimen-client.json`):
-
-```json
-{
-  "listen": "localhost:1080",
-  "http_listen": "localhost:1081",
-  "servers": ["YOUR_SERVER_HOST:43"],
-  "token": "THE_SAME_PRIVATE_SHARED_TOKEN",
-  "tls_ca_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-  "dial_timeout": "12s",
-  "probe_interval": "30s",
-  "asym_udp_address": "YOUR_SERVER_HOST:43",
-  "transport_mode": "auto",
-  "tls_hello_split": "adaptive"
-}
-```
-
-```bash
-systemctl enable --now qimen
-
-# Run on the client; do not set proxy environment variables:
-qimen-client --config /etc/qimen-client.json
-curl --proxy http://localhost:1081 https://example.com/
-curl --socks5-hostname localhost:1080 https://example.com/
-
-# Optional one-way UDP uplink / TCP downlink control-plane test:
-qimen-client --config /etc/qimen-client.json --asym-probe
-```
-
-For an exact device-local migration from the previous test deployment, see [single-file migration instructions](docs/deployment-single-file.md). Do not commit private JSON configurations to GitHub. No proxy traffic is carried over UDP yet.
-
-## Adaptive encrypted transports
-
-- `transport_mode: "auto"` (default) probes raw TLS and gRPC/HTTP2 separately, uses a warmed gRPC channel when its measured latency is lower, and falls back if a new tunnel fails. `"tcp"` forces raw TLS and `"grpc"` forces real gRPC streaming.
-- `tls_hello_split: "adaptive"` (default) retries the first raw TLS ClientHello as two write chunks (after bytes 5 or 1) if a normal handshake fails; `"off"`, `"split5"` and `"split1"` are also supported. This **does not** modify TCP sequence numbers, forge SYN/ACK, or guarantee distinct wire segments because kernel offload and middleboxes can coalesce writes.
-- Both transports use a pinned self-signed certificate with an **IP subjectAltName**. With no `tls_server_name` override, the IP address is used for certificate validation and Go TLS omits a DNS SNI. **Omission is not ECH or REALITY**; IP, timing and TLS fingerprints remain observable.
-- The optional `--bench udp-up --bench-udp-order reverse8` experiment sends authenticated UDP frames with sequence values reversed in 8-frame windows. It validates logical out-of-order packet handling, not raw TCP reordering. User payloads are **not** sent over UDP.
-- HTTP/3 is a genuine QUIC implementation under the same UDP numeric port, currently for testing only; if the UDP return path fails, it is not a candidate for user-data proxying.
-
-## Security and operational notes
-
-- **TLS 1.3 is mandatory** and verifies the server certificate; server requests also require a shared token. Use a fresh high-entropy token and keep it secret.
-- Both local SOCKS5 and HTTP listeners are unauthenticated. **Keep them bound to loopback** (the default); binding either to a public interface creates an unauthenticated proxy entry point.
-- The server can connect to any reachable TCP destination. Restrict outbound access with firewall rules if the relay is deployed in an untrusted environment.
-- The current UDP probe HMAC prevents unauthorized probe replies. It does not constitute a UDP data transport.
-- Discover only nodes and networks you own or are authorized to test. This MVP does not scan broad port ranges or execute generated code.
-
-## Protocol outline
-
-1. Client initiates a TLS 1.3 connection to server, sends a length-prefixed authenticated `ping` or `connect` control message.
-2. Server validates token, then sends an acknowledgment or establishes the requested TCP connection.
-3. For `connect`, client TCP streams flow bidirectionally inside raw TLS or authenticated gRPC/HTTP2 streaming; client chooses the route per new connection.
-4. Separately, clients send fixed-length HMAC-authenticated UDP probes, receiving same-size replies when UDP round trips work. The optional asymmetric control-plane probe receives its acknowledgment over the authenticated TLS/TCP connection.
-5. The client periodically re-measures server and transport availability. It selects by measured RTT, uses gRPC connection reuse, and falls back to the other TCP transport if a new tunnel fails. This is not yet throughput-aware AI evolution.
-
-## Field tests
-
-See [2026-11-23 dev ↔ RackNerd field test](docs/field-tests-2026-11-23.md) for captured direction-specific connectivity, UDP packet-loss curves, TCP baselines, and limitations.
-
-## Roadmap
-
-- Reliable asymmetric UDP-up / TCP-down framing with sequencing, congestion control, loss recovery, encryption, and stateful failover.
-- Throughput-aware scoring, additional independently verified protocol candidates, reproducible mutation experiments, rate-limited exploration and per-environment learning.
-- Safe sandbox for AI-generated protocol candidates; reproducible experiments and policy learning.
-- Observability, throughput benchmarks, adaptive multipath scheduling, and platform-specific TUN integration.
-
-## License
-
-No license has been selected yet. All rights reserved until the repository owner chooses one.
+## Acceptance remaining
+1. Authenticated actual HY2 two-hop HTTPS, target observes fixed egress and a POST executes once.
+2. Inject per-path delay, packet loss and disconnected relays; confirm later frames may arrive first, duplicates not forwarded and slow queues cannot block healthy paths.
+3. Test port hopping across the configured range and normal cleanup in an isolated namespace.
+4. Install APK on Android 13 arm64, check drag/edit/persistence, VPN routes, DNS, browser playback, stopping/cleanup, then test sustained throughput.

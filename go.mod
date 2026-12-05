@@ -1,10 +1,9 @@
 module github.com/Leejoe2019/QIMEN
 
-go 1.23
+go 1.26.0
 
 require (
- github.com/quic-go/quic-go v0.48.2
- golang.org/x/net v0.33.0
- google.golang.org/grpc v1.68.1
- google.golang.org/protobuf v1.36.1
+ github.com/apernet/hysteria/core/v2 v2.13.0
+ github.com/apernet/hysteria/extras/v2 v2.13.0
+ github.com/xjasonlyu/tun2socks/v2 v2.7.0
 )

@@ -1,5 +1,6 @@
 /dist/
-*.key
-*.crt
-*.pem
-*.exe
+/android/.gradle/
+/android/app/build/
+/android/app/libs/
+config.json
+*.jks
