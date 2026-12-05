@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
+concurrency:
+  group: qimen-android-ci-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   linux:
     runs-on: ubuntu-latest
