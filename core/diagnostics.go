@@ -10,6 +10,7 @@ import (
  "strings"
  "time"
  hy "github.com/apernet/hysteria/core/v2/client"
+ "github.com/apernet/hysteria/extras/v2/transport/udphop"
  hyerr "github.com/apernet/hysteria/core/v2/errors"
 )
 
