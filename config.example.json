@@ -1,10 +1,10 @@
 {
-  "id": "colo",
-  "listen": "0.0.0.0:600",
-  "hop": "601-699",
-  "auth": "REPLACE_WITH_RANDOM_SECRET",
-  "cert": "REPLACE_WITH_SERVER_CERTIFICATE_PEM",
-  "key": "REPLACE_WITH_SERVER_PRIVATE_KEY_PEM",
-  "peers": [],
-  "allow_private": false
+  "id":"node-a",
+  "listen":"0.0.0.0:8443",
+  "hop":"",
+  "auth":"REPLACE_WITH_RANDOM_SECRET",
+  "cert":"REPLACE_WITH_CERTIFICATE_PEM",
+  "key":"REPLACE_WITH_PRIVATE_KEY_PEM",
+  "peers":[],
+  "allow_private":false
 }

@@ -1,33 +1,26 @@
-# QIMEN — HY2 Android mirror rewrite (deployment preview)
+# QIMEN — HY2 Android mirror rewrite (draft)
 
-This branch replaces the legacy multi-protocol source tree in an isolated PR. main and old PRs remain untouched.
+This branch replaces the old multi-protocol source tree; main and older PRs remain untouched.
+User requirement: NekoRay-inspired Android arm64 app with three draggable node areas, HY2-only inter-node transport, fixed client-selected egress, redundant upload and one downstream copy. Linux one binary, default config.json, single UDP listener, optional configured port range redirect.
 
-## Design
-- Android ARM64 app with three draggable areas: My Nodes, Relay Nodes, Exit Node. One selected exit; up to 16 relay nodes. Node settings: ID, IP/domain, main UDP port, port-hop range, auth, TLS SNI, trusted CA certificate.
-- Client mirrors upload frames to every configured relay over independent Hysteria2 connections. All relays forward the same logical session to the client-selected fixed exit using Hysteria2. The exit dials the target TCP endpoint once per session ID, accepts the first copy of each sequence number and reorders frames. Downstream is carried over the first established path only; it is deliberately not mirrored because upload is the low-volume direction.
-- If no relay is configured, direct-to-exit bootstrap is allowed. Normal configuration sends only to relay cards; the exit is not an additional mirrored ingress.
-- Linux server binary is role-neutral. A server acts as a relay when its JSON peers list contains the selected exit; it acts as exit when the client-selected exit ID matches its own server ID.
-- Hysteria core v2.13.0 and its UDP hopping transport are pinned. TLS verification stays enabled. Each server's cert/key is embedded in its single JSON config; client stores the trusted CA PEM.
-- Main server listener is UDP 600. Client hops among UDP 601-699; server redirects that range to 600. The selected range was read-only checked on all four hosts and all 100 UDP bind probes succeeded. Existing unrelated services/rules are not changed by this repository.
+## Draft implementation
+- Android: native node editor, drag cards between My nodes, Relay nodes, and one Exit node; persistent private app preferences; VPN permission; local SOCKS5 and TUN adapter (tun2socks, not an additional selected remote transport).
+- Upstream Hysteria core and UDP hopping package, pinned v2.13.0. Certificate verification remains enabled; optional CA PEM for private CA.
+- Each server uses the same binary. A relay has an explicit peer allowlist with credentials and addresses. Client selects an exit by its ID; server recognizes its own ID as exit. Only one hop relay -> exit; no mesh flooding. Direct exit also participates.
+- One logical random session ID, framed upload sequence, bounded per-path queues, first accepted copy and ordered delivery; target TCP dial once per session ID. Downstream chosen from first attached path, not replicated.
+- DNS UDP to IPv4 resolver translated to DNS/TCP; all other UDP unsupported. No direct fallback to Internet from client. IPv6 TCP is captured, but requires device testing.
+- Linux optional IPv4 iptables REDIRECT for configured hop range; requires root/CAP_NET_ADMIN, compatible iptables and no conflicting rules. Empty hop disables rule installation. Does not change filter rules. Removes its own rule on normal SIGTERM/SIGINT. A killed process can leave a stale rule.
+- Preview constraints: no seamless downstream failover, no retransmission across dead paths, no ACK/replay buffer or FEC; TCP streams are mirrored at application frame level (not literal QUIC datagram replication). Session map retains tombstones and currently has a total 512-session limit per process, requiring a lifecycle/expiry design before real use. No stable APK signing key, no Android device test, no throughput or security audit. Do not deploy as production.
+- Trusted-node model: peer configuration must be consistent on every relay for the selected exit. Auth is required and cert validation enabled; private destinations blocked by default. Secrets stay in local configuration, never commit real values. All configured relays are trusted to handle the proxied stream.
 
-## Runtime file budget
-Each server deployment is limited to exactly one binary, one JSON config and one systemd unit. No separate certificate files, env files, scripts or persistent temp files. Example paths: /opt/qimen/qimen, /opt/qimen/config.json, /etc/systemd/system/qimen.service.
+## Configuration
+Copy config.example.json to config.json locally and replace placeholders with actual PEM strings and generated secrets. On every relay include the chosen exit in peers: {"id":"node-d","host":"exit.example","port":8443,"hop":"","auth":"<exit auth>","sni":"exit.example","ca":""}. Every exit/relay may use the same binary. Set hop to an IPv4 UDP range only when you own the server and have checked conflicts. Client card hop is the corresponding range. The app supports one selected exit and up to 16 relays. Never commit config.json.
 
-## Current preview limits
-- Only TCP proxy streams and DNS-over-TCP via an IPv4 resolver. Arbitrary UDP, QUIC video transports, ICMP and direct client fallback are not implemented.
-- Upload is replicated as framed bytes over independent HY2 streams, not literal replication of raw QUIC datagrams. The exit applies first-arrival duplicate elimination and ordered TCP writes.
-- One downstream path is chosen by first successful HY2 session attachment; no downstream path failover yet.
-- No cross-path retransmission, FEC, congestion-aware path weighting or session-resume buffer. Per-path queues are bounded; a full queue drops that path.
-- Session tombstones expire after 30 minutes; max 4096 active/tombstoned sessions.
-- This is not production-ready until actual relay/exit HTTPS and POST-once tests, Android device installation, port-hop tests, and sustained video playback succeed.
+## CI
+GitHub Actions builds a Linux amd64 binary and an Android arm64-v8a debug APK separately. Artifacts and SHA256 are published only when jobs succeed. Tests currently cover frame encoding, first arrival duplicate elimination and bounded reorder window. No claim of end-to-end success until network tests and Android installation complete.
 
-## Four-server deployment layout
-- ColoCrossing: exit, ID `colo`.
-- RackNerd: relay, ID `rack`.
-- 140.238.32.206: relay, ID `node140`.
-- 150.230.195.81: relay, ID `node150`.
-- Every server listens on UDP :600 and redirects 601-699 to 600. Relay configs include the exit in `peers`, using exit auth, SNI and CA. The exit config has an empty peer list.
-- RackNerd's existing UDP/TCP 43 service is unrelated and must remain untouched. Its existing UDP NAT rules cover 1000-65535 only and do not overlap this range.
-
-## CI and acceptance
-GitHub Actions produces Linux amd64 and Android arm64-v8a artifacts with SHA-256 files. Tests cover framing, duplicate elimination and bounded reordering. Before production use, verify fixed exit IP, exactly-once POST, slow/disconnected relay isolation, 601-699 hopping, Android 13 VPN routes/DNS, stop/restart cleanup and long video playback.
+## Acceptance remaining
+1. Authenticated actual HY2 two-hop HTTPS, target observes fixed egress and a POST executes once.
+2. Inject per-path delay, packet loss and disconnected relays; confirm later frames may arrive first, duplicates not forwarded and slow queues cannot block healthy paths.
+3. Test port hopping across the configured range and normal cleanup in an isolated namespace.
+4. Install APK on Android 13 arm64, check drag/edit/persistence, VPN routes, DNS, browser playback, stopping/cleanup, then test sustained throughput.
