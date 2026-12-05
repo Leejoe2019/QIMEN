@@ -1,0 +1,19 @@
+[Unit]
+Description=QIMEN Hysteria2 Relay / Exit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/qimen
+ExecStart=/opt/qimen/qimen -config /opt/qimen/config.json
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+UMask=0077
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
