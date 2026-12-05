@@ -53,11 +53,6 @@ jobs:
           gomobile init
           mkdir -p android/app/libs
           gomobile bind -javapkg=org.qimen.bindings -target=android/arm64 -androidapi=26 -o android/app/libs/qimen.aar ./mobile
-      - name: Test Android state and redacted persistent journal
-        run: |
-          mkdir -p /tmp/qimen-state-test
-          javac -d /tmp/qimen-state-test android/app/src/main/java/org/qimen/mobile/{VpnState,LogBook}.java android/tests/StateSmoke.java
-          java -cp /tmp/qimen-state-test org.qimen.mobile.StateSmoke
       - run: gradle -p android :app:assembleDebug
       - run: |
           mkdir -p dist

@@ -25,7 +25,6 @@ type Node struct {
 type ClientConfig struct {
  Relays []Node `json:"relays"`
  Exit Node `json:"exit"`
- Report func(node,phase,reason string) `json:"-"`
 }
 type ServerConfig struct {
  ID string `json:"id"`
