@@ -1,6 +1,5 @@
 package org.qimen.mobile;
-import android.app.*;import android.content.*;import android.net.VpnService;import android.os.*;import android.util.Log;
-import org.qimen.bindings.mobile.Mobile;
+import android.app.*;import android.content.*;import android.net.VpnService;import android.os.*;import android.util.Log;import mobile.Mobile;
 public class TunnelService extends VpnService {
  boolean active=false;
  @Override public synchronized int onStartCommand(Intent i,int flags,int id){
